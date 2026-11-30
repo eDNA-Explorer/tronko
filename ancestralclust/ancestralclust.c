@@ -5531,7 +5531,10 @@ int main(int argc, char **argv){
 			mstr[i].start=start;
 			mstr[i].end=end;
 			mstr[i].iteration = iter;
-			for(k=0; k< end-start; k++){
+			/* The whole buffer, not just this chunk's share: a slot left from a larger
+			 * earlier share was reported again as a leftover, and that duplicate, picked
+			 * as a seed, stopped the seeds after it from loading (18S_WANDA_AML2 lost 2). */
+			for(k=0; k<numberToAssign; k++){
 				mstr[i].str->clusterNumber[k]=-1;
 				mstr[i].str->index[k]=-1;
 				mstr[i].str->savedForNewClusters[k]=-1;
