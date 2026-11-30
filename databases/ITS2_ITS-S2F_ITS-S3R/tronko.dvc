@@ -1,0 +1,9 @@
+outs:
+- md5: 9b0e7df65e0fe1e5c87bf92b0bb5d994.dir
+  size: 2037797808
+  nfiles: 15
+  hash: md5
+  path: tronko
+meta:
+  tronko_release_version: v1.0.0
+  rcrux_tag: ITS2_ITS-S2F_ITS-S3R_v2.0.0
