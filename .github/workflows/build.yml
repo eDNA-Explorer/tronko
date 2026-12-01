@@ -1,10 +1,13 @@
 name: build
 
+# Skipped when a change only touches databases/ (DVC pointers, nothing here reads them).
 on:
   push:
     branches: ["*"]
+    paths-ignore: ["databases/**"]
   pull_request:
     branches: ["**"]
+    paths-ignore: ["databases/**"]
 
 jobs:
   build:
