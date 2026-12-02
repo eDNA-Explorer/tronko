@@ -1,0 +1,9 @@
+outs:
+- md5: 1ee5cf6aff50ea39ba868d8dfd41154f.dir
+  size: 44915033
+  nfiles: 9
+  hash: md5
+  path: tronko
+meta:
+  tronko_release_version: v0.1.0
+  legacy_version: '2023-04-07'
