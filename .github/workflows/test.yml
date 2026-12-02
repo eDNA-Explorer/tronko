@@ -1,10 +1,13 @@
 name: Tests
 
+# Skipped when a change only touches databases/ (DVC pointers, nothing here reads them).
 on:
   push:
     branches: [ main, experimental, develop ]
+    paths-ignore: [ "databases/**" ]
   pull_request:
     branches: [ main, experimental, high-perf, 'pr2/**' ]
+    paths-ignore: [ "databases/**" ]
 
 jobs:
   unit-tests:
