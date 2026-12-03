@@ -35,6 +35,14 @@ The VM gets no Google credential for it: the launcher signs an upload policy for
 Anyone who can read the VM's user data in that time can write, and overwrite, objects under that folder, which is why the copy is off unless asked for.
 A copy that fails does not fail the release, which is already on the `tronko` remote: `launch.sh wait` opens the PR and then says the copy failed.
 
+`--refdb` gives the release its row in RefDB before the VM exists (it needs `--upload` and `--tronko-version`).
+The row is a PrimerVersion named by the release's version, with step `tronko_running`, on the Primer whose `rcruxMarker` or id is the marker, or on `--primer-id`.
+`--new-primer` creates the Primer when RefDB has none; it is never created otherwise, because some rcrux markers are RefDB primers under an older name.
+`launch.sh wait` sets the step to `Done` once the PR is open and the copy to Google Cloud Storage has succeeded, and to `failed_tronko` or `failed_upload` otherwise.
+`Done` makes the version its primer's default, the one QC assigns with, so use it only where QC can read the release from the DVC objects.
+The launcher refuses a RefDB API that would make the unfinished row the default at once.
+The API is `REFDB_API_URL` and `REFDB_API_KEY`, or the `refdb-api-url-<stage>` and `refdb-api-key-<stage>` secrets of `REFDB_STAGE` (`staging` unless set to `prod`); the VM never holds the key.
+
 It takes every build setting below as an option (`--set KEY=VALUE`; not `--config FILE`, which the VM cannot read), plus `--ref` (the tronko commit, branch or tag to build with, default `main`), `--flavor`, `--volume` and `--dry-run`. `launch.sh --help` lists what it needs on your machine.
 
 The image is `Dockerfile.release`: one tronko commit and every tool the build needs, at fixed versions. CI pushes one for every commit on `main`, which the VM pulls. For any other `--ref`, build it first: `gh workflow run build-push-tronko-release.yml -f ref=<commit>`.
