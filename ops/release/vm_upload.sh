@@ -12,11 +12,14 @@
 # UPLOAD_SIGNATURE (see upload_policy.sh).
 #
 # Prints "TRONKO_UPLOAD ok <n> objects" or "TRONKO_UPLOAD failed <what>", and
-# never the policy or its signature: the console log is not private.
+# never the policy or its signature: the console log is not private. An upload
+# that stops moving is given up after UPLOAD_STALL_SECONDS, so a bucket that
+# does not answer cannot keep the VM from handing the release back.
 upload_object() {
     local attempt
     for attempt in 1 2 3; do
-        curl --fail --silent --show-error --output /dev/null \
+        curl --fail --silent --show-error --output /dev/null --connect-timeout 30 \
+            --speed-limit 1024 --speed-time "${UPLOAD_STALL_SECONDS:-120}" \
             --form-string "key=$2" --form-string "policy=$UPLOAD_POLICY" \
             --form-string "x-goog-algorithm=GOOG4-RSA-SHA256" \
             --form-string "x-goog-credential=$UPLOAD_CREDENTIAL" \

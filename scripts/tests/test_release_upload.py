@@ -124,8 +124,9 @@ def test_a_key_file_without_a_key_is_refused(tmp_path):
 class Bucket:
     """A local stand-in for the bucket's form upload endpoint: it keeps each object under root."""
 
-    def __init__(self, root: Path, refuse: str | None = None):
+    def __init__(self, root: Path, refuse: str | None = None, answer: bool = True):
         self.root, self.refuse = root, refuse
+        self.closing = threading.Event()
         self.posts: list[dict[str, bytes]] = []
         bucket = self
 
@@ -141,6 +142,9 @@ class Bucket:
                     name = head.split(b'name="')[1].split(b'"')[0].decode()
                     fields[name] = content[: -len(b"\r\n")]
                 bucket.posts.append(fields)
+                if not answer:
+                    bucket.closing.wait()
+                    return
                 key = fields["key"].decode()
                 status = 403 if bucket.refuse and key.endswith(bucket.refuse) else 204
                 if status == 204:
@@ -159,6 +163,7 @@ class Bucket:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def close(self):
+        self.closing.set()
         self.server.shutdown()
         self.server.server_close()
 
@@ -197,6 +202,7 @@ def upload(release: Path, url: str, pointer: Path | None = None) -> subprocess.C
             "UPLOAD_DATE": "20260101T000000Z",
             "UPLOAD_SIGNATURE": "SIGNATURE-TEXT",
             "UPLOAD_RETRY_SECONDS": "0",
+            "UPLOAD_STALL_SECONDS": "1",
         },
     )
 
@@ -242,6 +248,19 @@ def test_a_refused_object_is_retried_then_reported_without_the_policy(release, t
     assert sum(post["key"].endswith(b".dir") for post in bucket.posts) == 3
     for secret in ("POLICY-TEXT", "SIGNATURE-TEXT", "CREDENTIAL-TEXT"):
         assert secret not in result.stdout + result.stderr
+
+
+def test_a_bucket_that_never_answers_is_given_up_on(release, tmp_path):
+    bucket = Bucket(tmp_path / "bucket", answer=False)
+    try:
+        result = upload(release, bucket.url)
+    finally:
+        bucket.close()
+
+    assert result.returncode == 1
+    assert result.stdout.startswith("TRONKO_UPLOAD failed at ")
+    assert result.stdout.strip().endswith("after 0 objects")
+    assert len(bucket.posts) == 3
 
 
 def test_a_pointer_without_a_folder_hash_uploads_nothing(release, tmp_path):
