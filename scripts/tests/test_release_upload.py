@@ -270,3 +270,119 @@ def test_a_manifest_missing_from_the_cache_uploads_nothing(release, tmp_path):
     assert result.returncode == 1
     assert "TRONKO_UPLOAD failed: no files listed in 0123456789abcdef0123456789abcdef.dir" in result.stdout
     assert bucket.posts == []
+
+
+# launch.sh's own commands, standing in for the cloud: the VM is "created" by
+# keeping its user data, and is found powered off with a failed build.
+STUBS = {
+    "gcloud": 'case "$*" in *print-access-token*) echo registry-token ;; esac',
+    "curl": "exit 0",
+    "gh": r"""case "$*" in
+    *"/tronko/contents/databases/"*) exit 1 ;;
+    *"/commits/"*) echo 0123456789abcdef0123456789abcdef01234567 ;;
+    *) echo "outs: []" ;;
+esac""",
+    "openstack": r"""case "$*" in
+    "server create "*)
+        while [ $# -gt 0 ]; do [ "$1" = --user-data ] && cp "$2" "$CAPTURED"; shift; done ;;
+    *"-c status"*) echo SHUTOFF ;;
+    "console log show "*) echo "TRONKO_RELEASE failed" ;;
+esac""",
+}
+
+
+def launch(tmp_path: Path, key_file: Path, *options: str) -> tuple[subprocess.CompletedProcess, Path]:
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    for name, body in STUBS.items():
+        (stubs / name).write_text(f"#!/bin/bash\n{body}\n")
+        (stubs / name).chmod(0o755)
+    captured = tmp_path / "user_data"
+    result = subprocess.run(
+        [
+            str(RELEASE / "launch.sh"),
+            "--marker",
+            MARKER,
+            "--rcrux-tag",
+            f"{MARKER}_v1.0.0",
+            "--forward-primer",
+            "ACGT",
+            "--reverse-primer",
+            "TTGA",
+            *options,
+        ],  # fmt: skip
+        env={
+            **os.environ,
+            "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+            "GCP_KEY": str(key_file),
+            "CAPTURED": str(captured),
+            "AWS_ACCESS_KEY_ID": "storage-id",
+            "AWS_SECRET_ACCESS_KEY": "storage-secret",
+            "GIT_CONFIG_COUNT": "2",
+            "GIT_CONFIG_KEY_0": "user.name",
+            "GIT_CONFIG_VALUE_0": "Test",
+            "GIT_CONFIG_KEY_1": "user.email",
+            "GIT_CONFIG_VALUE_1": "test@example.org",
+        },
+        capture_output=True,
+        text=True,
+    )
+    return result, captured
+
+
+def settings(user_data: Path) -> dict[str, str]:
+    """The KEY=value lines launch.sh wrote above the boot script, as bash reads them."""
+    names = "MARKER UPLOAD_URL UPLOAD_KEY_PREFIX UPLOAD_POLICY UPLOAD_CREDENTIAL UPLOAD_DATE UPLOAD_SIGNATURE"
+    head = "\n".join(line for line in user_data.read_text().splitlines() if line.split("=")[0] in names.split())
+    out = bash(f'{head}\nfor name in {names}; do printf "%s\\n" "${{!name}}"; done').stdout.split("\n")
+    return dict(zip(names.split(), out))
+
+
+def test_launch_with_upload_hands_the_vm_a_policy_and_no_key(tmp_path, key_file):
+    result, user_data = launch(tmp_path, key_file, "--upload")
+
+    assert "failed and is kept" in result.stderr  # the stand-in VM's build "failed"
+    text = user_data.read_text()
+    values = settings(user_data)
+    assert values["MARKER"] == MARKER
+    assert values["UPLOAD_URL"] == "https://storage.googleapis.com/edna-explorer-ref-dbs/"
+    assert values["UPLOAD_KEY_PREFIX"] == PREFIX
+    policy = json.loads(base64.b64decode(values["UPLOAD_POLICY"]))
+    assert policy["conditions"][:2] == [{"bucket": "edna-explorer-ref-dbs"}, ["starts-with", "$key", PREFIX]]
+    assert len(values["UPLOAD_SIGNATURE"]) == 512
+    assert "PRIVATE KEY" not in text
+    # The boot script is whole and runs after the upload function it calls.
+    assert subprocess.run(["bash", "-n", str(user_data)]).returncode == 0
+    assert text.index("upload_release() {") < text.index("TRONKO_RELEASE start")
+    assert len(base64.b64encode(text.encode())) < 65535  # OpenStack's limit on user data
+
+
+def test_launch_without_upload_hands_the_vm_no_policy(tmp_path, key_file):
+    _, user_data = launch(tmp_path, key_file)
+
+    values = settings(user_data)
+    assert values["MARKER"] == MARKER
+    assert [values[name] for name in values if name.startswith("UPLOAD_")] == [""] * 6
+
+
+def test_dry_run_names_the_destination_and_not_the_signature(tmp_path, key_file):
+    result, user_data = launch(tmp_path, key_file, "--upload", "--dry-run")
+
+    assert result.returncode == 0, result.stderr
+    assert f"would copy the release to https://storage.googleapis.com/edna-explorer-ref-dbs/{PREFIX}" in result.stdout
+    assert "(policy good for 48 h)" in result.stdout
+    assert not user_data.exists()
+    assert not [word for word in result.stdout.split() if len(word) >= 512]
+
+
+@pytest.mark.parametrize(
+    "destination", ["edna-explorer-ref-dbs/x", "gs://bucket", "gs://bucket/a b", "gs://bucket/$(id)"]
+)
+def test_a_destination_that_is_not_a_bucket_folder_is_refused(tmp_path, key_file, destination, monkeypatch):
+    monkeypatch.setenv("UPLOAD_TO", destination)
+
+    result, user_data = launch(tmp_path, key_file, "--upload")
+
+    assert result.returncode == 1
+    assert "UPLOAD_TO must look like gs://bucket/folder" in result.stderr
+    assert not user_data.exists()

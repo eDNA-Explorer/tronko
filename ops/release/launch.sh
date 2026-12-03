@@ -9,7 +9,7 @@
 # opens its PR with your git and gh, and deletes the VM. Merging the PR tags the
 # release. Closing the laptop is fine: "launch.sh wait NAME" picks the VM up again.
 #
-#   launch.sh [--ref main] [--flavor m3.2xl] [--volume GB] [--dry-run]
+#   launch.sh [--ref main] [--flavor m3.2xl] [--volume GB] [--dry-run] [--upload]
 #             [--forward-primer SEQ --reverse-primer SEQ] OPTIONS
 #   launch.sh list           the release VMs and their states
 #   launch.sh logs NAME      a VM's console: the build's output so far
@@ -22,7 +22,16 @@
 # options give them for a release that records none, or replace them. --config,
 # --steps, --work and --tronko-checkout do not apply to a VM.
 #
-# Needs gcloud, openstack, gh, git and jq; the js2-worker service account key at
+# --upload also copies the release's tronko/ folder to Google Cloud Storage, as
+# the DVC objects it is on the DVC remote (files/md5/...), under UPLOAD_TO
+# (default gs://edna-explorer-ref-dbs/tronko-databases). The VM gets no Google
+# credential for it: this script signs an upload policy for that folder with the
+# js2-worker key, good for UPLOAD_HOURS (default 48), and the VM uploads with it.
+# Whoever reads the VM's user data in that time can write any object under that
+# folder, so it is off unless asked for. A copy that fails does not fail the
+# release: "wait" says so after it opens the PR.
+#
+# Needs gcloud, openstack, gh, git, jq and openssl; the js2-worker service account key at
 # ~/.rcrux/gcs-key.json (it reads the Jetstream credentials); and
 # AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY for the Jetstream S3 remotes.
 # The VM gets those keys in its user data and no GitHub credential: this script
@@ -38,6 +47,8 @@ FLAVOR="${FLAVOR:-m3.2xl}"
 VOLUME="${VOLUME:-300}"
 VM_IMAGE="${VM_IMAGE:-Featured-Ubuntu22}"  # has Docker
 NETWORK="${NETWORK:-auto_allocated_network}"
+UPLOAD_TO="${UPLOAD_TO:-gs://edna-explorer-ref-dbs/tronko-databases}"  # with --upload
+UPLOAD_HOURS="${UPLOAD_HOURS:-48}"
 REGISTRY=northamerica-northeast2-docker.pkg.dev/edna-explorer-shared/jetstream2-images
 
 delete() {
@@ -76,13 +87,20 @@ wait_for() {
     openstack server show "$1" > /dev/null  # no such VM stops here; a later lost connection only retries
     echo "waiting for $1 (Ctrl-C is safe; '$0 wait $1' picks it up again)"
     until [ "$(openstack server show "$1" -f value -c status)" = SHUTOFF ]; do sleep 60; done
-    local console result
+    local console result upload
     console="$(openstack console log show "$1" | tr -d '\r')"
     result="$(grep -o 'TRONKO_RELEASE .*' <<< "$console" | tail -1 || true)"
     case "$result" in
         "TRONKO_RELEASE ok "*)
             publish "$console"
             delete "$1"
+            # Only a VM launched with --upload prints a TRONKO_UPLOAD line.
+            upload="$(grep -o 'TRONKO_UPLOAD .*' <<< "$console" | tail -1 || true)"
+            case "$upload" in
+                "") ;;
+                "TRONKO_UPLOAD ok "*) echo "copied to Google Cloud Storage: ${upload#TRONKO_UPLOAD ok }" ;;
+                *) die "the release is published, but its copy to Google Cloud Storage ${upload#TRONKO_UPLOAD }; it is on the DVC remote only" ;;
+            esac
             ;;
         *)
             # The end of the boot script's output, without the shutdown that follows it.
@@ -106,13 +124,14 @@ case "$1" in
     delete) delete "${2:?NAME}"; exit ;;
 esac
 
-REF=main DRY_RUN=0 MARKER="" RCRUX_TAG="" FORWARD_PRIMER="" REVERSE_PRIMER="" ARGS=()
+REF=main DRY_RUN=0 UPLOAD=0 MARKER="" RCRUX_TAG="" FORWARD_PRIMER="" REVERSE_PRIMER="" ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --ref) REF="$2"; shift 2 ;;
         --flavor) FLAVOR="$2"; shift 2 ;;
         --volume) VOLUME="$2"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
+        --upload) UPLOAD=1; shift ;;
         --marker) MARKER="$2"; ARGS+=("$1" "$2"); shift 2 ;;
         --rcrux-tag) RCRUX_TAG="$2"; ARGS+=("$1" "$2"); shift 2 ;;
         --forward-primer) FORWARD_PRIMER="$2"; shift 2 ;;
@@ -136,6 +155,14 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$MARKER" ] || die "--marker is required"
 [ -n "$RCRUX_TAG" ] || die "--rcrux-tag is required"
+UPLOAD_URL="" UPLOAD_KEY_PREFIX="" UPLOAD_POLICY="" UPLOAD_CREDENTIAL="" UPLOAD_DATE="" UPLOAD_SIGNATURE=""
+if [ "$UPLOAD" = 1 ]; then
+    [[ "$UPLOAD_TO" =~ ^gs://([a-z0-9][a-z0-9._-]*)/([A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*)/?$ ]] \
+        || die "UPLOAD_TO must look like gs://bucket/folder, not $UPLOAD_TO"
+    UPLOAD_BUCKET="${BASH_REMATCH[1]}" UPLOAD_KEY_PREFIX="${BASH_REMATCH[2]}/files/md5/"
+    UPLOAD_URL="https://storage.googleapis.com/$UPLOAD_BUCKET/"
+    [[ "$UPLOAD_HOURS" =~ ^[1-9][0-9]*$ ]] || die "UPLOAD_HOURS must be a whole number of hours, not $UPLOAD_HOURS"
+fi
 "$HERE/../../scripts/release_tronko.sh" "${ARGS[@]}" --print-config > /dev/null
 # Publish refuses a marker main already has without --replace; say so before the build, not after.
 case " ${ARGS[*]} " in
@@ -172,17 +199,23 @@ curl -fsS -o /dev/null -H "Authorization: Bearer $REGISTRY_TOKEN" \
     || die "no image $IMAGE; build it: gh workflow run build-push-tronko-release.yml -f ref=$SHA"
 # The release commit is made as you.
 GIT_NAME="$(git config user.name)" && GIT_EMAIL="$(git config user.email)" || die "set git user.name and user.email"
+if [ "$UPLOAD" = 1 ]; then
+    . "$HERE/upload_policy.sh"
+    sign_upload_policy "$CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE" "$UPLOAD_BUCKET" "$UPLOAD_KEY_PREFIX" "$UPLOAD_HOURS" \
+        || die "could not sign the upload policy"
+fi
 
 USER_DATA="$(mktemp)"
 trap 'rm -f "$USER_DATA"' EXIT
 {
     echo '#!/bin/bash'
     for key in IMAGE REGISTRY_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY GIT_NAME GIT_EMAIL \
-            RCRUX_COMMIT RCRUX_CURATED_DVC RCRUX_DATA_DVC RCRUX_DVC_CONFIG FORWARD_PRIMER REVERSE_PRIMER; do
+            RCRUX_COMMIT RCRUX_CURATED_DVC RCRUX_DATA_DVC RCRUX_DVC_CONFIG FORWARD_PRIMER REVERSE_PRIMER \
+            MARKER UPLOAD_URL UPLOAD_KEY_PREFIX UPLOAD_POLICY UPLOAD_CREDENTIAL UPLOAD_DATE UPLOAD_SIGNATURE; do
         printf '%s=%q\n' "$key" "${!key}"
     done
     printf 'ARGS=(%s)\n' "$(printf '%q ' "${ARGS[@]}")"
-    cat "$HERE/vm_run.sh"
+    cat "$HERE/vm_upload.sh" "$HERE/vm_run.sh"
 } > "$USER_DATA"
 
 NAME="tronko-release-$(echo "$MARKER" | tr 'A-Z_' 'a-z-')-$(date +%m%d%H%M)"
@@ -191,6 +224,7 @@ CREATE=(openstack server create "$NAME" --flavor "$FLAVOR" --image "$VM_IMAGE" -
 [ -z "${KEY_NAME:-}" ] || CREATE+=(--key-name "$KEY_NAME")  # only to ssh in from inside Jetstream
 if [ "$DRY_RUN" = 1 ]; then
     echo "would run: ${CREATE[*]}"
+    [ "$UPLOAD" = 0 ] || echo "would copy the release to $UPLOAD_URL$UPLOAD_KEY_PREFIX (policy good for $UPLOAD_HOURS h)"
     exit
 fi
 "${CREATE[@]}" > /dev/null
