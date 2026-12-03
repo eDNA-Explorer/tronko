@@ -16,10 +16,11 @@ second Primer for it would split its versions.
 step sets the version's step: "Done" once the release is published and copied,
 "failed_tronko" or "failed_upload" otherwise.
 
-RefDB makes a primer's newest Done version its default (LTS), which is what QC
-assigns with. An unfinished row must not become that, so start refuses a RefDB
-API that still makes every new version the default, and checks afterwards that
-the default did not move.
+RefDB weighs a version for its primer's default (LTS), which is what QC assigns
+with, when the version becomes Done: the newest Done one takes it, unless the
+default holds a release tag. An unfinished row must not become the default, so
+start refuses a RefDB API that still makes every new version the default, and
+checks afterwards that the default did not move.
 
 The API's address and key come from REFDB_API_URL and REFDB_API_KEY, never from
 the command line. Standard library only: the launcher runs it with the system

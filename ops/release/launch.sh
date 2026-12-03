@@ -38,8 +38,9 @@
 # "tronko_running". The Primer is --primer-id, or the one whose rcruxMarker or
 # id is the marker; --new-primer creates it when RefDB has none. "wait" sets the
 # step to "Done" once the PR is open and the copy to Google Cloud Storage has
-# succeeded, which makes the version its primer's default; otherwise to
-# "failed_tronko" or "failed_upload". The VM holds no RefDB key. The API is
+# succeeded; otherwise to "failed_tronko" or "failed_upload". A Done version
+# becomes its primer's default, which QC assigns with, unless the default holds
+# a release tag. The VM holds no RefDB key. The API is
 # REFDB_API_URL and REFDB_API_KEY, or the refdb-api-url/key secrets of
 # REFDB_STAGE (staging unless it is set to prod).
 #
