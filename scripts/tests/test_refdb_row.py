@@ -1,4 +1,4 @@
-"""Tests for a release's RefDB row (scripts/refdb_row.py).
+"""Tests for a release's RefDB row (launch.sh --refdb, scripts/refdb_row.py).
 
 RefDB here is a local stand-in that keeps primers and versions and applies the
 API's rule for a primer's default (LTS) version: only a version that becomes
@@ -6,6 +6,8 @@ Done takes it. ``done_rule=False`` is the API before that rule, which made
 every new version the default and did not know rcruxMarker.
 """
 
+import base64
+import hashlib
 import json
 import os
 import subprocess
@@ -15,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from test_release_upload import MARKER
+from test_release_upload import MARKER, launch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "refdb_row.py"
 KEY = "refdb-test-key"
@@ -313,3 +315,215 @@ def test_a_wrong_key_is_reported_without_the_key(refdb):
     assert result.returncode == 1
     assert "RefDB answered 403 to GET /v1/primers" in result.stderr
     assert "not-the-key" not in result.stdout + result.stderr
+
+
+# openstack for a VM that carries a RefDB row: "server create" keeps the properties it
+# was given, and the console and state come from files a test writes.
+OPENSTACK = r"""case "$*" in
+    "server create "*)
+        properties='{}'
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --user-data) cp "$2" "$CAPTURED" ;;
+                --property) properties="$(jq -c --arg k "${2%%=*}" --arg v "${2#*=}" '. + {($k): $v}' <<< "$properties")" ;;
+            esac
+            shift
+        done
+        jq -cn --argjson p "$properties" '{properties: $p}' > "$STATE/properties" ;;
+    *"-c status"*) echo SHUTOFF ;;
+    *"-c properties"*) cat "$STATE/properties" ;;
+    *"-c volumes_attached"*) echo '{"volumes_attached": []}' ;;
+    "console log show "*) cat "$STATE/console" ;;
+    "server delete "*) echo "$*" >> "$STATE/deleted" ;;
+esac"""
+# For "wait": the bundle is pushed and its PR found open, with no repository behind it.
+GIT = 'case "$*" in *"log -1"*) echo "Publish" ;; esac'
+GH = 'case "$*" in "pr list "*) echo https://github.com/eDNA-Explorer/tronko/pull/1 ;; esac'
+
+
+def state(tmp_path: Path, console: str, properties: dict | str | None = None) -> Path:
+    folder = tmp_path / "state"
+    folder.mkdir(exist_ok=True)
+    (folder / "console").write_text(console)
+    if properties is not None:
+        (folder / "properties").write_text(json.dumps({"properties": properties}))
+    return folder
+
+
+def console(
+    branch: str = f"publish/{MARKER}-tronko-{VERSION}",
+    upload: str | None = "ok 16 objects",
+) -> str:
+    bundle = b"a git bundle"
+    lines = [f"TRONKO_UPLOAD {upload}"] if upload else []
+    lines += [
+        f"TRONKO_BUNDLE {branch} {hashlib.sha256(bundle).hexdigest()}",
+        base64.b64encode(bundle).decode(),
+    ]
+    return "\n".join([*lines, "TRONKO_BUNDLE end", f"TRONKO_RELEASE ok {branch}", ""])
+
+
+def carried(refdb: StandIn) -> dict:
+    return {
+        "refdb_primer": "CO1_Old_Name",
+        "refdb_version": VERSION,
+        "refdb_url": refdb.url,
+        "refdb_stage": "staging",
+    }
+
+
+def wait(tmp_path, key_file, folder: Path, key: str = KEY) -> subprocess.CompletedProcess:
+    result, _ = launch(
+        tmp_path,
+        key_file,
+        command=["wait", VM],
+        stubs={"openstack": OPENSTACK, "git": GIT, "gh": GH},
+        env={"STATE": str(folder), "REFDB_API_KEY": key},
+    )
+    return result
+
+
+def deleted(folder: Path) -> bool:
+    return (folder / "deleted").exists()
+
+
+def test_launch_makes_the_row_and_the_vm_carries_it(tmp_path, key_file, refdb):
+    folder = state(tmp_path, "TRONKO_RELEASE failed\n")
+
+    result, user_data = launch(
+        tmp_path, key_file, "--refdb", "--upload", "--tronko-version", VERSION,
+        stubs={"openstack": OPENSTACK},
+        env={"STATE": str(folder), "REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY},
+    )  # fmt: skip
+
+    assert f"RefDB: CO1_Old_Name {VERSION} is tronko_running" in result.stdout
+    assert json.loads((folder / "properties").read_text())["properties"] == carried(refdb)
+    assert KEY not in user_data.read_text() + result.stdout + result.stderr
+    # The stand-in VM's build "failed", which the row then says.
+    assert "failed and is kept" in result.stderr
+    assert refdb.step("CO1_Old_Name") == "failed_tronko"
+    assert refdb.primers["CO1_Old_Name"]["ltsPrimerVersionId"] == "version-1"
+
+
+def test_no_vm_is_made_when_refdb_refuses_the_row(tmp_path, key_file, refdb):
+    refdb.add_version("CO1_Old_Name", VERSION, "Done")
+    folder = state(tmp_path, "")
+
+    result, user_data = launch(
+        tmp_path, key_file, "--refdb", "--upload", "--tronko-version", VERSION,
+        stubs={"openstack": OPENSTACK},
+        env={"STATE": str(folder), "REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY},
+    )  # fmt: skip
+
+    assert result.returncode == 1
+    assert "nothing was launched" in result.stderr
+    assert not user_data.exists() and not (folder / "properties").exists()
+
+
+def test_dry_run_writes_nothing_to_refdb(tmp_path, key_file, refdb):
+    result, _ = launch(
+        tmp_path, key_file, "--refdb", "--upload", "--tronko-version", VERSION, "--dry-run",
+        env={"REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY},
+    )  # fmt: skip
+
+    assert result.returncode == 0, result.stderr
+    assert f"would give {MARKER} {VERSION} its row in RefDB ({refdb.url})" in result.stdout
+    assert refdb.writes == []
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        (["--refdb", "--tronko-version", VERSION], "--refdb needs --upload"),
+        (["--refdb", "--upload"], "--refdb needs --tronko-version"),
+        (
+            ["--primer-id", "CO1_Old_Name"],
+            "--primer-id and --new-primer go with --refdb",
+        ),
+        (["--new-primer", "--upload"], "--primer-id and --new-primer go with --refdb"),
+        (
+            ["--refdb", "--upload", "--tronko-version", VERSION, "--primer-id", "a b"],
+            "--primer-id is not a primer id",
+        ),
+    ],
+)
+def test_refdb_options_that_do_not_go_together_are_refused(tmp_path, key_file, refdb, options, message):
+    result, user_data = launch(
+        tmp_path,
+        key_file,
+        *options,
+        env={"REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY},
+    )
+
+    assert result.returncode == 1
+    assert message in result.stderr
+    assert refdb.writes == [] and not user_data.exists()
+
+
+def test_wait_marks_the_row_done_once_published_and_copied(tmp_path, key_file, refdb):
+    refdb.add_version("CO1_Old_Name", VERSION, "tronko_running")
+    folder = state(tmp_path, console(), carried(refdb))
+
+    result = wait(tmp_path, key_file, folder)
+
+    assert result.returncode == 0, result.stderr
+    assert f"RefDB: CO1_Old_Name {VERSION} is Done and its primer's default version" in result.stdout
+    assert "copied to Google Cloud Storage: 16 objects" in result.stdout
+    assert refdb.step("CO1_Old_Name") == "Done"
+    assert deleted(folder)
+
+
+def test_wait_reads_properties_an_older_openstack_prints_as_text(tmp_path, key_file, refdb):
+    refdb.add_version("CO1_Old_Name", VERSION, "tronko_running")
+    text = ", ".join(f"{name}='{value}'" for name, value in carried(refdb).items())
+    folder = state(tmp_path, console(), text)
+
+    assert wait(tmp_path, key_file, folder).returncode == 0
+    assert refdb.step("CO1_Old_Name") == "Done"
+
+
+def test_wait_keeps_the_vm_when_refdb_cannot_be_told(tmp_path, key_file, refdb):
+    refdb.add_version("CO1_Old_Name", VERSION, "tronko_running")
+    folder = state(tmp_path, console(), carried(refdb))
+
+    result = wait(tmp_path, key_file, folder, key="not-the-key")
+
+    assert result.returncode != 0
+    assert refdb.step("CO1_Old_Name") == "tronko_running"
+    assert not deleted(folder)  # it carries the row: "wait" again marks it
+
+
+def test_wait_does_not_mark_done_a_release_whose_copy_failed(tmp_path, key_file, refdb):
+    refdb.add_version("CO1_Old_Name", VERSION, "tronko_running")
+    folder = state(tmp_path, console(upload="failed at 0123 after 3 objects"), carried(refdb))
+
+    result = wait(tmp_path, key_file, folder)
+
+    assert result.returncode == 1
+    assert "its copy to Google Cloud Storage failed at 0123 after 3 objects" in result.stderr
+    assert refdb.step("CO1_Old_Name") == "failed_upload"
+    assert refdb.primers["CO1_Old_Name"]["ltsPrimerVersionId"] == "version-1"
+    assert deleted(folder)
+
+
+def test_wait_does_not_mark_done_another_version_than_the_rows(tmp_path, key_file, refdb):
+    refdb.add_version("CO1_Old_Name", VERSION, "tronko_running")
+    folder = state(tmp_path, console(branch=f"publish/{MARKER}-tronko-v1.1.0"), carried(refdb))
+
+    result = wait(tmp_path, key_file, folder)
+
+    assert result.returncode == 1
+    assert f"not the {VERSION} RefDB has a row for" in result.stderr
+    assert refdb.step("CO1_Old_Name") == "tronko_running"
+    assert not deleted(folder)
+
+
+def test_wait_for_a_vm_without_a_row_asks_refdb_nothing(tmp_path, key_file):
+    folder = state(tmp_path, console(), {})
+
+    result = wait(tmp_path, key_file, folder, key="")
+
+    assert result.returncode == 0, result.stderr
+    assert "copied to Google Cloud Storage: 16 objects" in result.stdout
+    assert "RefDB" not in result.stdout + result.stderr
+    assert deleted(folder)
