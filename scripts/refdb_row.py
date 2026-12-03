@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""A release's row in RefDB: made before the build, marked Done after it.
+
+launch.sh --refdb runs this on the launcher's machine; the VM holds no RefDB key.
+
+    refdb_row.py start --marker M --version v1.0.0 --forward SEQ --reverse SEQ \
+        [--primer-id ID] [--new-primer]
+    refdb_row.py step --primer-id ID --version v1.0.0 --step Done
+
+start finds the release's Primer and gives it a PrimerVersion with step
+"tronko_running", then prints the Primer's id. The Primer is --primer-id, or the
+one whose rcruxMarker or id is the marker. It is created only with --new-primer:
+some rcrux markers are renames of a primer RefDB has under an older name, and a
+second Primer for it would split its versions.
+
+step sets the version's step: "Done" once the release is published and copied,
+"failed_tronko" or "failed_upload" otherwise.
+
+RefDB makes a primer's newest Done version its default (LTS), which is what QC
+assigns with. An unfinished row must not become that, so start refuses a RefDB
+API that still makes every new version the default, and checks afterwards that
+the default did not move.
+
+The API's address and key come from REFDB_API_URL and REFDB_API_KEY, never from
+the command line. Standard library only: the launcher runs it with the system
+python3.
+"""
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+RUNNING = "tronko_running"
+DONE = "Done"
+STEPS = (DONE, "failed_tronko", "failed_upload")
+
+
+class RefdbError(Exception):
+    pass
+
+
+class Refdb:
+    def __init__(self, url: str, key: str):
+        self.url, self.key = url.rstrip("/"), key
+
+    def call(self, method: str, path: str, payload: dict | None = None, missing_ok: bool = False):
+        request = urllib.request.Request(
+            self.url + path,
+            method=method,
+            data=None if payload is None else json.dumps(payload).encode(),
+            headers={"X-API-Key": self.key, "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            if error.code == 404 and missing_ok:
+                return None
+            detail = error.read().decode(errors="replace")[:500]
+            raise RefdbError(f"RefDB answered {error.code} to {method} {path}: {detail}") from None
+        except (urllib.error.URLError, TimeoutError, ValueError) as error:
+            raise RefdbError(f"could not reach RefDB for {method} {path}: {error}") from None
+
+    def primers(self) -> list[dict]:
+        primers = self.call("GET", "/v1/primers")
+        if not isinstance(primers, list):
+            raise RefdbError("RefDB's primer list is not a list")
+        return primers
+
+    def primer(self, primer_id: str) -> dict:
+        found = [p for p in self.primers() if p.get("id") == primer_id]
+        if len(found) != 1:
+            raise RefdbError(f"RefDB has no primer {primer_id}")
+        return found[0]
+
+    def version(self, primer_id: str, version: str) -> dict | None:
+        quoted = (urllib.parse.quote(primer_id, safe=""), urllib.parse.quote(version, safe=""))
+        return self.call("GET", "/v1/primer-versions/by-primer/%s/%s" % quoted, missing_ok=True)
+
+    def set_step(self, primer_id: str, version: str, step: str) -> dict:
+        return self.call("POST", "/v1/primer-versions", {"primerId": primer_id, "version": version, "step": step})
+
+
+def sequences(record: dict) -> tuple[str, str]:
+    return tuple(str(record.get(key) or "").strip().upper() for key in ("forwardSequence", "reverseSequence"))
+
+
+def find_primer(
+    api: Refdb, primers: list[dict], marker: str, pair: tuple[str, str], primer_id: str | None, new_primer: bool
+) -> dict:
+    """The release's Primer, created only when asked for and nothing in RefDB is it already."""
+    wanted = primer_id or marker
+    named = [p for p in primers if p.get("id") == wanted or (not primer_id and p.get("rcruxMarker") == marker)]
+    if named:
+        if sequences(named[0]) != pair:
+            print(
+                f"warning: RefDB primer {named[0]['id']} has other primer sequences than this release",
+                file=sys.stderr,
+            )
+        return named[0]
+    same = [p["id"] for p in primers if sequences(p) == pair]
+    if same:
+        raise RefdbError(
+            f"RefDB has no primer {wanted}, but primer {same[0]} has this release's primer sequences; "
+            f"pass --primer-id {same[0]}"
+        )
+    if not new_primer:
+        raise RefdbError(
+            f"RefDB has no primer {wanted}; pass --primer-id for the primer this marker is in RefDB, "
+            "or --new-primer to create it"
+        )
+    return api.call(
+        "POST",
+        "/v1/primers",
+        {"id": wanted, "marker": wanted, "forwardSequence": pair[0], "reverseSequence": pair[1], "rcruxMarker": marker},
+    )
+
+
+def start(
+    api: Refdb, marker: str, version: str, forward: str, reverse: str, primer_id: str | None, new_primer: bool
+) -> str:
+    primers = api.primers()
+    if primers and "rcruxMarker" not in primers[0]:
+        raise RefdbError(
+            "this RefDB API makes every new version its primer's default at once, so an unfinished build "
+            "would become what QC assigns with; it needs the release that makes only a Done version the default"
+        )
+    primer = find_primer(
+        api, primers, marker, (forward.strip().upper(), reverse.strip().upper()), primer_id, new_primer
+    )
+    existing = api.version(primer["id"], version)
+    if existing and existing.get("step") == DONE:
+        raise RefdbError(f"RefDB already has {primer['id']} {version} as Done; release another version")
+    row = api.set_step(primer["id"], version, RUNNING)
+    default = api.primer(primer["id"]).get("ltsPrimerVersionId")
+    if default == row["id"] or default != primer.get("ltsPrimerVersionId"):
+        raise RefdbError(
+            f"RefDB changed the default version of {primer['id']} when the unfinished {version} was added; "
+            "QC now assigns with it. Put the default back before anything else."
+        )
+    return primer["id"]
+
+
+def step(api: Refdb, primer_id: str, version: str, name: str) -> str:
+    if api.version(primer_id, version) is None:
+        raise RefdbError(f"RefDB has no version {version} of {primer_id}; it is made when the build is launched")
+    row = api.set_step(primer_id, version, name)
+    if name != DONE:
+        return f"RefDB: {primer_id} {version} is {name}"
+    default = api.primer(primer_id).get("ltsPrimerVersionId") == row["id"]
+    return f"RefDB: {primer_id} {version} is Done" + (" and its primer's default version" if default else "")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    p_start = sub.add_parser("start")
+    p_start.add_argument("--marker", required=True)
+    p_start.add_argument("--version", required=True)
+    p_start.add_argument("--forward", required=True)
+    p_start.add_argument("--reverse", required=True)
+    p_start.add_argument("--primer-id")
+    p_start.add_argument("--new-primer", action="store_true")
+    p_step = sub.add_parser("step")
+    p_step.add_argument("--primer-id", required=True)
+    p_step.add_argument("--version", required=True)
+    p_step.add_argument("--step", required=True, choices=STEPS)
+    args = parser.parse_args(argv)
+
+    url, key = os.environ.get("REFDB_API_URL"), os.environ.get("REFDB_API_KEY")
+    if not url or not key:
+        print("error: set REFDB_API_URL and REFDB_API_KEY", file=sys.stderr)
+        return 1
+    api = Refdb(url, key)
+    try:
+        if args.command == "start":
+            print(start(api, args.marker, args.version, args.forward, args.reverse, args.primer_id, args.new_primer))
+        else:
+            print(step(api, args.primer_id, args.version, args.step))
+    except RefdbError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
