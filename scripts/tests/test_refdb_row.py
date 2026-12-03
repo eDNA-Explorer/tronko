@@ -236,6 +236,21 @@ def test_start_names_the_primer_that_has_the_same_sequences(refdb):
     assert start(refdb, "--primer-id", "CO1_Old_Name").stdout.strip() == "CO1_Old_Name"
 
 
+def test_start_refuses_a_primer_that_is_another_rcrux_marker(refdb):
+    refdb.primers["12S_Other"] = {
+        **OLD_NAME,
+        "id": "12S_Other",
+        "rcruxMarker": "12S_Other_Marker",
+        "ltsPrimerVersionId": None,
+    }
+
+    result = start(refdb, "--primer-id", "12S_Other")
+
+    assert result.returncode == 1
+    assert f"RefDB primer 12S_Other is rcrux marker 12S_Other_Marker, not {MARKER}" in result.stderr
+    assert refdb.writes == []
+
+
 def test_start_refuses_a_version_that_is_already_done(refdb):
     refdb.add_version("CO1_Old_Name", VERSION, "Done")
 

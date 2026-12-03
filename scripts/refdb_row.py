@@ -96,6 +96,9 @@ def find_primer(
     wanted = primer_id or marker
     named = [p for p in primers if p.get("id") == wanted or (not primer_id and p.get("rcruxMarker") == marker)]
     if named:
+        other = named[0].get("rcruxMarker")
+        if other and other != marker:
+            raise RefdbError(f"RefDB primer {named[0]['id']} is rcrux marker {other}, not {marker}")
         if sequences(named[0]) != pair:
             print(
                 f"warning: RefDB primer {named[0]['id']} has other primer sequences than this release",
