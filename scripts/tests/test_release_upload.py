@@ -1,7 +1,10 @@
-"""Tests for the release's copy to Google Cloud Storage.
+"""Tests for the release's copy to Google Cloud Storage (launch.sh --upload).
 
-ops/release/upload_policy.sh signs an upload policy on the launcher's machine.
-Nothing here talks to Google: the key is made for the test.
+ops/release/upload_policy.sh signs an upload policy on the launcher's machine
+and ops/release/vm_upload.sh uploads with it on the VM. Nothing here talks to
+Google: the key is made for the test, and the uploads go to a local server
+that keeps what a bucket would. The uploaded tree is compared with what
+``dvc push`` writes to a remote, which is the layout the copy has to have.
 """
 
 import base64
@@ -10,6 +13,8 @@ import json
 import os
 import shutil
 import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -18,6 +23,16 @@ REPO = Path(__file__).resolve().parents[2]
 RELEASE = REPO / "ops" / "release"
 BUCKET = "test-bucket"
 PREFIX = "tronko-databases/files/md5/"
+MARKER = "CO1_UPLOAD"
+FORM_FIELDS = {
+    "key",
+    "policy",
+    "x-goog-algorithm",
+    "x-goog-credential",
+    "x-goog-date",
+    "x-goog-signature",
+    "file",
+}
 
 pytestmark = pytest.mark.skipif(
     not all(shutil.which(tool) for tool in ("bash", "curl", "jq", "openssl")),
@@ -104,3 +119,154 @@ def test_a_key_file_without_a_key_is_refused(tmp_path):
 
     assert result.returncode != 0
     assert "could not sign" in result.stderr
+
+
+class Bucket:
+    """A local stand-in for the bucket's form upload endpoint: it keeps each object under root."""
+
+    def __init__(self, root: Path, refuse: str | None = None):
+        self.root, self.refuse = root, refuse
+        self.posts: list[dict[str, bytes]] = []
+        bucket = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                boundary = self.headers["Content-Type"].split("boundary=")[1].encode()
+                fields = {}
+                for part in body.split(b"--" + boundary)[1:-1]:
+                    head, _, content = part.partition(b"\r\n\r\n")
+                    name = head.split(b'name="')[1].split(b'"')[0].decode()
+                    fields[name] = content[: -len(b"\r\n")]
+                bucket.posts.append(fields)
+                key = fields["key"].decode()
+                status = 403 if bucket.refuse and key.endswith(bucket.refuse) else 204
+                if status == 204:
+                    path = bucket.root / key
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(fields["file"])
+                self.send_response(status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/{BUCKET}/"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def release(tmp_path: Path) -> Path:
+    """A checkout with a release's tronko/ folder tracked by DVC and pushed to a local remote."""
+    repo = tmp_path / "release"
+    folder = repo / "databases" / MARKER / "tronko"
+    folder.mkdir(parents=True)
+    (folder / f"{MARKER}.fasta").write_text(">a\nACGT\n")
+    (folder / "reference_tree.trkb").write_bytes(bytes(range(256)) * 64 + b"\r\n--\r\n")
+    (folder / "build.log").write_text("built\n")
+    (folder / "metadata.json").write_text("built\n")  # the same bytes as build.log: one object
+    commands = [
+        ["git", "init", "--quiet"],
+        ["dvc", "init", "--quiet"],
+        ["dvc", "remote", "add", "--default", "local", str(tmp_path / "remote")],
+        ["dvc", "add", "--quiet", f"databases/{MARKER}/tronko"],
+        ["dvc", "push", "--quiet"],
+    ]
+    for command in commands:
+        subprocess.run(command, cwd=repo, check=True, capture_output=True)
+    return repo
+
+
+def upload(release: Path, url: str, pointer: Path | None = None) -> subprocess.CompletedProcess:
+    pointer = pointer or release / "databases" / MARKER / "tronko.dvc"
+    return bash(
+        f'. "{RELEASE}/vm_upload.sh"; upload_release "{release}/.dvc/cache/files/md5" "{pointer}"',
+        env={
+            "UPLOAD_URL": url,
+            "UPLOAD_KEY_PREFIX": PREFIX,
+            "UPLOAD_POLICY": "POLICY-TEXT",
+            "UPLOAD_CREDENTIAL": "CREDENTIAL-TEXT",
+            "UPLOAD_DATE": "20260101T000000Z",
+            "UPLOAD_SIGNATURE": "SIGNATURE-TEXT",
+            "UPLOAD_RETRY_SECONDS": "0",
+        },
+    )
+
+
+def tree(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def test_upload_writes_what_dvc_push_writes(release, tmp_path):
+    bucket = Bucket(tmp_path / "bucket")
+    try:
+        result = upload(release, bucket.url)
+    finally:
+        bucket.close()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    pushed = tree(tmp_path / "remote" / "files" / "md5")
+    assert tree(tmp_path / "bucket" / PREFIX) == pushed
+    # Three files (two share their bytes) and the folder's manifest, which goes last.
+    assert len(pushed) == 4
+    assert result.stdout.strip() == "TRONKO_UPLOAD ok 4 objects"
+    assert bucket.posts[-1]["key"].endswith(b".dir")
+    for post in bucket.posts:
+        assert set(post) == FORM_FIELDS
+        assert list(post)[-1] == "file"
+        assert post["policy"] == b"POLICY-TEXT"
+        assert post["x-goog-algorithm"] == b"GOOG4-RSA-SHA256"
+        assert post["x-goog-credential"] == b"CREDENTIAL-TEXT"
+        assert post["x-goog-date"] == b"20260101T000000Z"
+        assert post["x-goog-signature"] == b"SIGNATURE-TEXT"
+
+
+def test_a_refused_object_is_retried_then_reported_without_the_policy(release, tmp_path):
+    manifest = (release / "databases" / MARKER / "tronko.dvc").read_text().split("md5: ")[1].split()[0]
+    bucket = Bucket(tmp_path / "bucket", refuse=manifest[2:])
+    try:
+        result = upload(release, bucket.url)
+    finally:
+        bucket.close()
+
+    assert result.returncode == 1
+    assert result.stdout.strip() == f"TRONKO_UPLOAD failed at {manifest} after 3 objects"
+    assert sum(post["key"].endswith(b".dir") for post in bucket.posts) == 3
+    for secret in ("POLICY-TEXT", "SIGNATURE-TEXT", "CREDENTIAL-TEXT"):
+        assert secret not in result.stdout + result.stderr
+
+
+def test_a_pointer_without_a_folder_hash_uploads_nothing(release, tmp_path):
+    pointer = tmp_path / "tronko.dvc"
+    pointer.write_text("outs:\n- md5: 0123456789abcdef0123456789abcdef\n  path: one_file\n")
+    bucket = Bucket(tmp_path / "bucket")
+    try:
+        result = upload(release, bucket.url, pointer)
+    finally:
+        bucket.close()
+
+    assert result.returncode == 1
+    assert result.stdout.startswith("TRONKO_UPLOAD failed: no folder hash in ")
+    assert bucket.posts == []
+
+
+def test_a_manifest_missing_from_the_cache_uploads_nothing(release, tmp_path):
+    pointer = tmp_path / "tronko.dvc"
+    pointer.write_text("outs:\n- md5: 0123456789abcdef0123456789abcdef.dir\n  path: tronko\n")
+    bucket = Bucket(tmp_path / "bucket")
+    try:
+        result = upload(release, bucket.url, pointer)
+    finally:
+        bucket.close()
+
+    assert result.returncode == 1
+    assert "TRONKO_UPLOAD failed: no files listed in 0123456789abcdef0123456789abcdef.dir" in result.stdout
+    assert bucket.posts == []
