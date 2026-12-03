@@ -28,7 +28,8 @@ It creates the VM, runs the release image there, then pushes the release's branc
 The VM gets the storage keys and no GitHub credential. Before launching, the launcher reads the rcrux tag with your `gh`: its commit, the marker's `curated.dvc`, `data.dvc` (its NCBI taxdump) and the rcrux remote's settings. The VM then downloads the inputs from that remote by hash. It commits the release on the VM and prints it on the console as a git bundle (a few KB, with its checksum), which the launcher pushes. You can close your laptop while it runs: `launch.sh list` shows the VMs, `launch.sh logs NAME` the build output, and `launch.sh wait NAME` picks one up again. A VM whose build failed is kept, powered off, until `launch.sh delete NAME`.
 
 `--upload` also copies the release's `tronko/` folder to Google Cloud Storage, under `UPLOAD_TO` (default `gs://edna-explorer-ref-dbs/tronko-databases`).
-The copy is the folder's DVC objects (`files/md5/...`, its `.dir` manifest last), the same layout as on the `tronko` remote, so a DVC remote pointed at that folder can pull the release.
+The copy is the folder's DVC objects (`files/md5/...`, its `.dir` manifest last), the same layout as on the `tronko` remote.
+That bucket is only a drop-off: a transfer job moves what lands there into the reference bucket, so nothing pulls from `UPLOAD_TO` itself.
 `tronko_holdout/` is not copied.
 The VM gets no Google credential for it: the launcher signs an upload policy for that one folder with the `js2-worker` key, good for `UPLOAD_HOURS` (default 48), and the VM uploads with `curl`.
 Anyone who can read the VM's user data in that time can write, and overwrite, objects under that folder, which is why the copy is off unless asked for.
