@@ -1,0 +1,9 @@
+outs:
+- md5: 53ab33c5a0e8731e53fbaee585a61c64.dir
+  size: 593145850
+  nfiles: 4
+  hash: md5
+  path: tronko_holdout
+meta:
+  tronko_release_version: v1.0.0
+  rcrux_tag: 18S_WANDA_AML2_v1.0.0
