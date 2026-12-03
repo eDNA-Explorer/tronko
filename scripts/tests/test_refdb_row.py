@@ -533,6 +533,17 @@ def test_wait_does_not_mark_done_another_version_than_the_rows(tmp_path, key_fil
     assert not deleted(folder)
 
 
+def test_wait_shows_why_a_build_failed_even_without_a_way_into_refdb(tmp_path, key_file, refdb):
+    refdb.add_version("CO1_Old_Name", VERSION, "tronko_running")
+    folder = state(tmp_path, "the build's last words\nTRONKO_RELEASE failed\n", {**carried(refdb), "refdb_stage": "-"})
+
+    result = wait(tmp_path, key_file, folder, key="")
+
+    assert "the build's last words" in result.stdout + result.stderr
+    assert f"{VM} failed and is kept" in result.stderr
+    assert refdb.step("CO1_Old_Name") == "tronko_running"
+
+
 def test_wait_for_a_vm_without_a_row_asks_refdb_nothing(tmp_path, key_file):
     folder = state(tmp_path, console(), {})
 

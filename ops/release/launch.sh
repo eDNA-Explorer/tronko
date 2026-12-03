@@ -127,7 +127,6 @@ wait_for() {
         | map(. as $k | if ($p | type) == "object" then $p[$k] // "-"
             else (($p // "") | capture($k + "=\u0027(?<v>[^\u0027]*)\u0027") | .v) // "-" end)
         | @tsv') || true
-    [ "${primer:--}" = - ] || refdb_env "${url#-}" "${stage#-}"
     case "$result" in
         "TRONKO_RELEASE ok "*)
             publish "$console"
@@ -136,6 +135,7 @@ wait_for() {
             # The row is marked before the VM, which carries it, is deleted: if RefDB
             # cannot be reached, "wait" again finds the PR open and marks it.
             if [ "${primer:--}" != - ]; then
+                refdb_env "${url#-}" "${stage#-}"
                 [[ "$result" == *"-tronko-$version" ]] \
                     || die "the VM published ${result#TRONKO_RELEASE ok }, not the $version RefDB has a row for; $1 is kept"
                 case "$upload" in
@@ -151,7 +151,8 @@ wait_for() {
             esac
             ;;
         *)
-            [ "${primer:--}" = - ] || refdb_step "$primer" "$version" failed_tronko || true
+            # Best effort, in a subshell: RefDB being out of reach must not hide why the build failed.
+            [ "${primer:--}" = - ] || (refdb_env "${url#-}" "${stage#-}" && refdb_step "$primer" "$version" failed_tronko) || true
             # The end of the boot script's output, without the shutdown that follows it.
             # (OpenStack keeps only the console's last 100 KiB, so its start may be gone.)
             openstack console log show "$1" | tr -d '\r' | sed '/TRONKO_RELEASE failed/q' | tail -40 || true
