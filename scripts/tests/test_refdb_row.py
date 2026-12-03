@@ -406,7 +406,7 @@ def test_launch_makes_the_row_and_the_vm_carries_it(tmp_path, key_file, refdb):
     folder = state(tmp_path, "TRONKO_RELEASE failed\n")
 
     result, user_data = launch(
-        tmp_path, key_file, "--refdb", "--upload", "--tronko-version", VERSION,
+        tmp_path, key_file, "--refdb", "--tronko-version", VERSION,
         stubs={"openstack": OPENSTACK},
         env={"STATE": str(folder), "REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY},
     )  # fmt: skip
@@ -425,7 +425,7 @@ def test_no_vm_is_made_when_refdb_refuses_the_row(tmp_path, key_file, refdb):
     folder = state(tmp_path, "")
 
     result, user_data = launch(
-        tmp_path, key_file, "--refdb", "--upload", "--tronko-version", VERSION,
+        tmp_path, key_file, "--refdb", "--tronko-version", VERSION,
         stubs={"openstack": OPENSTACK},
         env={"STATE": str(folder), "REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY},
     )  # fmt: skip
@@ -437,7 +437,7 @@ def test_no_vm_is_made_when_refdb_refuses_the_row(tmp_path, key_file, refdb):
 
 def test_dry_run_writes_nothing_to_refdb(tmp_path, key_file, refdb):
     result, _ = launch(
-        tmp_path, key_file, "--refdb", "--upload", "--tronko-version", VERSION, "--dry-run",
+        tmp_path, key_file, "--refdb", "--tronko-version", VERSION, "--dry-run",
         env={"REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY},
     )  # fmt: skip
 
@@ -449,15 +449,15 @@ def test_dry_run_writes_nothing_to_refdb(tmp_path, key_file, refdb):
 @pytest.mark.parametrize(
     ("options", "message"),
     [
-        (["--refdb", "--tronko-version", VERSION], "--refdb needs --upload"),
-        (["--refdb", "--upload"], "--refdb needs --tronko-version"),
+        (["--refdb", "--no-upload", "--tronko-version", VERSION], "--refdb does not go with --no-upload"),
+        (["--refdb"], "--refdb needs --tronko-version"),
         (
             ["--primer-id", "CO1_Old_Name"],
             "--primer-id and --new-primer go with --refdb",
         ),
-        (["--new-primer", "--upload"], "--primer-id and --new-primer go with --refdb"),
+        (["--new-primer"], "--primer-id and --new-primer go with --refdb"),
         (
-            ["--refdb", "--upload", "--tronko-version", VERSION, "--primer-id", "a b"],
+            ["--refdb", "--tronko-version", VERSION, "--primer-id", "a b"],
             "--primer-id is not a primer id",
         ),
     ],

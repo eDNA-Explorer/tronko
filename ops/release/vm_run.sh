@@ -5,7 +5,7 @@
 #   RCRUX_COMMIT RCRUX_CURATED_DVC RCRUX_DATA_DVC RCRUX_DVC_CONFIG FORWARD_PRIMER REVERSE_PRIMER
 #   (the rcrux tag and its primers, read by launch.sh)
 #   MARKER UPLOAD_URL UPLOAD_KEY_PREFIX UPLOAD_POLICY UPLOAD_CREDENTIAL UPLOAD_DATE UPLOAD_SIGNATURE
-#   (the upload fields are empty without launch.sh --upload)
+#   (the upload fields are empty with launch.sh --no-upload)
 #   ARGS (release_tronko.sh options)
 #
 # It holds no GitHub credential. tronko is public; the rcrux inputs come from
@@ -55,8 +55,8 @@ docker run --rm --ipc=host -v /work:/work \
     "$IMAGE" --work /work/build --tronko-checkout /work/release \
     --rcrux-pointer /work/pointer "${ARGS[@]}"
 
-# With launch.sh --upload, the release's tronko/ folder goes to Google Cloud
-# Storage too. It is already on the DVC remote, so a copy that fails is reported
+# The release's tronko/ folder goes to Google Cloud Storage too, unless
+# launch.sh was given --no-upload. It is already on the DVC remote, so a copy that fails is reported
 # (launch.sh reads the line) and the release is still handed back.
 if [ -n "$UPLOAD_POLICY" ]; then
     upload_release /work/release/.dvc/cache/files/md5 "/work/release/databases/$MARKER/tronko.dvc" || true

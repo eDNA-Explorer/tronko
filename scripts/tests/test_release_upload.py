@@ -1,4 +1,4 @@
-"""Tests for the release's copy to Google Cloud Storage (launch.sh --upload).
+"""Tests for the release's copy to Google Cloud Storage (launch.sh, unless --no-upload).
 
 ops/release/upload_policy.sh signs an upload policy on the launcher's machine
 and ops/release/vm_upload.sh uploads with it on the VM. Nothing here talks to
@@ -341,8 +341,8 @@ def settings(user_data: Path) -> dict[str, str]:
     return dict(zip(names.split(), out))
 
 
-def test_launch_with_upload_hands_the_vm_a_policy_and_no_key(tmp_path, key_file):
-    result, user_data = launch(tmp_path, key_file, "--upload")
+def test_launch_hands_the_vm_a_policy_and_no_key(tmp_path, key_file):
+    result, user_data = launch(tmp_path, key_file)
 
     assert "failed and is kept" in result.stderr  # the stand-in VM's build "failed"
     text = user_data.read_text()
@@ -360,8 +360,8 @@ def test_launch_with_upload_hands_the_vm_a_policy_and_no_key(tmp_path, key_file)
     assert len(base64.b64encode(text.encode())) < 65535  # OpenStack's limit on user data
 
 
-def test_launch_without_upload_hands_the_vm_no_policy(tmp_path, key_file):
-    _, user_data = launch(tmp_path, key_file)
+def test_launch_with_no_upload_hands_the_vm_no_policy(tmp_path, key_file):
+    _, user_data = launch(tmp_path, key_file, "--no-upload")
 
     values = settings(user_data)
     assert values["MARKER"] == MARKER
@@ -369,7 +369,7 @@ def test_launch_without_upload_hands_the_vm_no_policy(tmp_path, key_file):
 
 
 def test_dry_run_names_the_destination_and_not_the_signature(tmp_path, key_file):
-    result, user_data = launch(tmp_path, key_file, "--upload", "--dry-run")
+    result, user_data = launch(tmp_path, key_file, "--dry-run")
 
     assert result.returncode == 0, result.stderr
     assert f"would copy the release to https://storage.googleapis.com/edna-explorer-ref-dbs/{PREFIX}" in result.stdout
@@ -384,7 +384,7 @@ def test_dry_run_names_the_destination_and_not_the_signature(tmp_path, key_file)
 def test_a_destination_that_is_not_a_bucket_folder_is_refused(tmp_path, key_file, destination, monkeypatch):
     monkeypatch.setenv("UPLOAD_TO", destination)
 
-    result, user_data = launch(tmp_path, key_file, "--upload")
+    result, user_data = launch(tmp_path, key_file)
 
     assert result.returncode == 1
     assert "UPLOAD_TO must look like gs://bucket/folder" in result.stderr

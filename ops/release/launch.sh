@@ -9,7 +9,7 @@
 # opens its PR with your git and gh, and deletes the VM. Merging the PR tags the
 # release. Closing the laptop is fine: "launch.sh wait NAME" picks the VM up again.
 #
-#   launch.sh [--ref main] [--flavor m3.2xl] [--volume GB] [--dry-run] [--upload]
+#   launch.sh [--ref main] [--flavor m3.2xl] [--volume GB] [--dry-run] [--no-upload]
 #             [--refdb [--primer-id ID] [--new-primer]]
 #             [--forward-primer SEQ --reverse-primer SEQ] OPTIONS
 #   launch.sh list           the release VMs and their states
@@ -23,17 +23,18 @@
 # options give them for a release that records none, or replace them. --config,
 # --steps, --work and --tronko-checkout do not apply to a VM.
 #
-# --upload also copies the release's tronko/ folder to Google Cloud Storage, as
-# the DVC objects it is on the DVC remote (files/md5/...), under UPLOAD_TO
-# (default gs://edna-explorer-ref-dbs/tronko-databases). The VM gets no Google
-# credential for it: this script signs an upload policy for that folder with the
-# js2-worker key, good for UPLOAD_HOURS (default 48), and the VM uploads with it.
-# Whoever reads the VM's user data in that time can write any object under that
-# folder, so it is off unless asked for. A copy that fails does not fail the
-# release: "wait" says so after it opens the PR.
+# The release's tronko/ folder is also copied to Google Cloud Storage, as the
+# DVC objects it is on the DVC remote (files/md5/...), under UPLOAD_TO (default
+# gs://edna-explorer-ref-dbs/tronko-databases); --no-upload leaves that out.
+# The VM gets no Google credential for it: this script signs an upload policy
+# for that folder with the js2-worker key, good for UPLOAD_HOURS (default 48,
+# which has to outlast the build), and the VM uploads with it. Whoever reads
+# the VM's user data in that time can write any object under that folder. A
+# copy that fails does not fail the release: "wait" says so after it opens the
+# PR.
 #
 # --refdb gives the release its row in RefDB before the VM exists, and marks it
-# when the VM is done (scripts/refdb_row.py). It needs --upload and
+# when the VM is done (scripts/refdb_row.py). It needs the copy above and
 # --tronko-version: the row is a PrimerVersion, named by its version, with step
 # "tronko_running". The Primer is --primer-id, or the one whose rcruxMarker or
 # id is the marker; --new-primer creates it when RefDB has none. "wait" sets the
@@ -60,7 +61,7 @@ FLAVOR="${FLAVOR:-m3.2xl}"
 VOLUME="${VOLUME:-300}"
 VM_IMAGE="${VM_IMAGE:-Featured-Ubuntu22}"  # has Docker
 NETWORK="${NETWORK:-auto_allocated_network}"
-UPLOAD_TO="${UPLOAD_TO:-gs://edna-explorer-ref-dbs/tronko-databases}"  # with --upload
+UPLOAD_TO="${UPLOAD_TO:-gs://edna-explorer-ref-dbs/tronko-databases}"
 UPLOAD_HOURS="${UPLOAD_HOURS:-48}"
 REGISTRY=northamerica-northeast2-docker.pkg.dev/edna-explorer-shared/jetstream2-images
 
@@ -131,7 +132,7 @@ wait_for() {
     case "$result" in
         "TRONKO_RELEASE ok "*)
             publish "$console"
-            # Only a VM launched with --upload prints a TRONKO_UPLOAD line.
+            # A VM launched with --no-upload prints no TRONKO_UPLOAD line.
             upload="$(grep -o 'TRONKO_UPLOAD .*' <<< "$console" | tail -1 || true)"
             # The row is marked before the VM, which carries it, is deleted: if RefDB
             # cannot be reached, "wait" again finds the PR open and marks it.
@@ -175,14 +176,14 @@ case "$1" in
     delete) delete "${2:?NAME}"; exit ;;
 esac
 
-REF=main DRY_RUN=0 UPLOAD=0 REFDB=0 PRIMER_ID="" NEW_PRIMER=0 TRONKO_VERSION="" MARKER="" RCRUX_TAG="" FORWARD_PRIMER="" REVERSE_PRIMER="" ARGS=()
+REF=main DRY_RUN=0 UPLOAD=1 REFDB=0 PRIMER_ID="" NEW_PRIMER=0 TRONKO_VERSION="" MARKER="" RCRUX_TAG="" FORWARD_PRIMER="" REVERSE_PRIMER="" ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --ref) REF="$2"; shift 2 ;;
         --flavor) FLAVOR="$2"; shift 2 ;;
         --volume) VOLUME="$2"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
-        --upload) UPLOAD=1; shift ;;
+        --no-upload) UPLOAD=0; shift ;;
         --refdb) REFDB=1; shift ;;
         --primer-id) PRIMER_ID="$2"; shift 2 ;;
         --new-primer) NEW_PRIMER=1; shift ;;
@@ -218,7 +219,7 @@ if [ "$UPLOAD" = 1 ]; then
     [[ "$UPLOAD_HOURS" =~ ^[1-9][0-9]*$ ]] || die "UPLOAD_HOURS must be a whole number of hours, not $UPLOAD_HOURS"
 fi
 if [ "$REFDB" = 1 ]; then
-    [ "$UPLOAD" = 1 ] || die "--refdb needs --upload: a version is Done once its files are on Google Cloud Storage too"
+    [ "$UPLOAD" = 1 ] || die "--refdb does not go with --no-upload: a version is Done once its files are on Google Cloud Storage too"
     [ -n "$TRONKO_VERSION" ] || die "--refdb needs --tronko-version: the row is named by its version before the build"
     [[ -z "$PRIMER_ID" || "$PRIMER_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "--primer-id is not a primer id: $PRIMER_ID"
 elif [ -n "$PRIMER_ID" ] || [ "$NEW_PRIMER" = 1 ]; then
@@ -263,7 +264,7 @@ GIT_NAME="$(git config user.name)" && GIT_EMAIL="$(git config user.email)" || di
 if [ "$UPLOAD" = 1 ]; then
     . "$HERE/upload_policy.sh"
     sign_upload_policy "$CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE" "$UPLOAD_BUCKET" "$UPLOAD_KEY_PREFIX" "$UPLOAD_HOURS" \
-        || die "could not sign the upload policy"
+        || die "could not sign the upload policy; --no-upload launches without the copy to Google Cloud Storage"
 fi
 
 USER_DATA="$(mktemp)"
