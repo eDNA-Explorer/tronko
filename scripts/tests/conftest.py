@@ -1,5 +1,9 @@
+import json
 import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 
 def write_taxdump(directory: Path, nodes: list[tuple[int, int, str, str]], merged: tuple = ()) -> Path:
@@ -32,3 +36,21 @@ def copy_repos(template: Path, dest: Path) -> None:
     shutil.copytree(template, dest, dirs_exist_ok=True, symlinks=True)
     for config in [*dest.glob("*/.git/config"), *dest.glob("*/.dvc/config"), *dest.glob("*.git/config")]:
         config.write_text(config.read_text().replace(str(template), str(dest)))
+
+
+@pytest.fixture
+def key_file(tmp_path: Path) -> Path:
+    """A service account key file with a private key made here."""
+    pem = subprocess.run(["openssl", "genrsa", "2048"], capture_output=True, text=True, check=True).stdout
+    path = tmp_path / "key.json"
+    path.write_text(
+        json.dumps(
+            {
+                "type": "service_account",
+                "client_email": "uploader@test.iam.gserviceaccount.com",
+                "private_key": pem,
+                "token_uri": "https://oauth2.googleapis.com/token",
+            }
+        )
+    )
+    return path

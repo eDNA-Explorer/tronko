@@ -49,24 +49,6 @@ def bash(script: str, env: dict | None = None) -> subprocess.CompletedProcess:
     )
 
 
-@pytest.fixture
-def key_file(tmp_path: Path) -> Path:
-    """A service account key file with a private key made here."""
-    pem = subprocess.run(["openssl", "genrsa", "2048"], capture_output=True, text=True, check=True).stdout
-    path = tmp_path / "key.json"
-    path.write_text(
-        json.dumps(
-            {
-                "type": "service_account",
-                "client_email": "uploader@test.iam.gserviceaccount.com",
-                "private_key": pem,
-                "token_uri": "https://oauth2.googleapis.com/token",
-            }
-        )
-    )
-    return path
-
-
 def sign(key_file: Path, hours: int = 48) -> dict:
     """The four form fields sign_upload_policy sets."""
     result = bash(
@@ -310,29 +292,30 @@ esac""",
 }
 
 
-def launch(tmp_path: Path, key_file: Path, *options: str) -> tuple[subprocess.CompletedProcess, Path]:
-    stubs = tmp_path / "bin"
-    stubs.mkdir()
-    for name, body in STUBS.items():
-        (stubs / name).write_text(f"#!/bin/bash\n{body}\n")
-        (stubs / name).chmod(0o755)
+def launch(
+    tmp_path: Path,
+    key_file: Path,
+    *options: str,
+    command: list[str] | None = None,
+    stubs: dict[str, str] | None = None,
+    env: dict[str, str] | None = None,
+) -> tuple[subprocess.CompletedProcess, Path]:
+    """Run launch.sh for MARKER with ``options``, or ``command`` (such as wait NAME) in its place."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name, body in {**STUBS, **(stubs or {})}.items():
+        (bin_dir / name).write_text(f"#!/bin/bash\n{body}\n")
+        (bin_dir / name).chmod(0o755)
     captured = tmp_path / "user_data"
+    release = ["--marker", MARKER, "--rcrux-tag", f"{MARKER}_v1.0.0", "--forward-primer", "ACGT"]
+    release += ["--reverse-primer", "TTGA", *options]
+    # A RefDB the developer's shell points at is not this test's.
+    inherited = {k: v for k, v in os.environ.items() if not k.startswith("REFDB_")}
     result = subprocess.run(
-        [
-            str(RELEASE / "launch.sh"),
-            "--marker",
-            MARKER,
-            "--rcrux-tag",
-            f"{MARKER}_v1.0.0",
-            "--forward-primer",
-            "ACGT",
-            "--reverse-primer",
-            "TTGA",
-            *options,
-        ],  # fmt: skip
+        [str(RELEASE / "launch.sh"), *(command or release)],
         env={
-            **os.environ,
-            "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+            **inherited,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "GCP_KEY": str(key_file),
             "CAPTURED": str(captured),
             "AWS_ACCESS_KEY_ID": "storage-id",
@@ -342,6 +325,7 @@ def launch(tmp_path: Path, key_file: Path, *options: str) -> tuple[subprocess.Co
             "GIT_CONFIG_VALUE_0": "Test",
             "GIT_CONFIG_KEY_1": "user.email",
             "GIT_CONFIG_VALUE_1": "test@example.org",
+            **(env or {}),
         },
         capture_output=True,
         text=True,
