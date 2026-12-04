@@ -27,6 +27,28 @@ It creates the VM, runs the release image there, then pushes the release's branc
 
 The VM gets the storage keys and no GitHub credential. Before launching, the launcher reads the rcrux tag with your `gh`: its commit, the marker's `curated.dvc`, `data.dvc` (its NCBI taxdump) and the rcrux remote's settings. The VM then downloads the inputs from that remote by hash. It commits the release on the VM and prints it on the console as a git bundle (a few KB, with its checksum), which the launcher pushes. You can close your laptop while it runs: `launch.sh list` shows the VMs, `launch.sh logs NAME` the build output, and `launch.sh wait NAME` picks one up again. A VM whose build failed is kept, powered off, until `launch.sh delete NAME`.
 
+The launcher also copies the release's `tronko/` folder to Google Cloud Storage, under `UPLOAD_TO` (default `gs://edna-explorer-ref-dbs/tronko-databases`); `--no-upload` leaves that out.
+The copy is the folder's DVC objects (`files/md5/...`, its `.dir` manifest last), the same layout as on the `tronko` remote.
+That bucket is only a drop-off: a transfer job moves what lands there into the reference bucket, so nothing pulls from `UPLOAD_TO` itself.
+The reference bucket's copy is the `refdbs` DVC remote (`gs://edna-reference-databases/tronko-databases`), which is where a release is read from: `dvc pull -r refdbs databases/<marker>/tronko.dvc`, or `dvc.api.open(path, repo=..., rev=<tag>, remote="refdbs")`.
+DVC reads `.dvc/config` as it was at the tag, so a tag made before the remote was added does not have it; there, give the URL with the call (`remote_config={"url": ...}`).
+`tronko_holdout/` is not copied.
+The VM gets no Google credential for it: the launcher signs an upload policy for that one folder with the `js2-worker` key, good for `UPLOAD_HOURS` (default 48, which has to outlast the build), and the VM uploads with `curl`.
+Anyone who can read the VM's user data in that time can write, and overwrite, objects under that folder.
+A copy that fails does not fail the release, which is already on the `tronko` remote: `launch.sh wait` opens the PR and then says the copy failed.
+
+`--refdb` gives the release its row in RefDB before the VM exists (it needs `--tronko-version`, and does not go with `--no-upload`).
+The row is a PrimerVersion named by the release's version, with step `tronko_running`, on the Primer whose `rcruxMarker` or id is the marker, or on `--primer-id`.
+`--new-primer` creates the Primer when RefDB has none; it is never created otherwise, because some rcrux markers are RefDB primers under an older name.
+`launch.sh wait` sets the step to `tronko_published` once the PR is open and the copy to Google Cloud Storage has succeeded, and to `failed_tronko` or `failed_upload` otherwise.
+It never sets `Done`: the copy is in the drop-off bucket, and the launcher cannot see the reference bucket.
+The primer-ready sensor in edna-explorer-data-pipelines sets `Done`, once the release is tagged and its files are in the reference bucket.
+It finds the release by its tag, so `launch.sh wait` records the tag (`<marker>_tronko_<version>`) on the row with `tronko_published`; the tag itself is made when the PR is merged.
+RefDB then weighs the version for its primer's default, the one QC assigns with: the newest `Done` version takes it unless the default holds a release tag.
+So use `--refdb` only where QC can read the release from the DVC objects.
+The launcher refuses a RefDB API that would make the unfinished row the default at once.
+The API is `REFDB_API_URL` and `REFDB_API_KEY`, or the `refdb-api-url-<stage>` and `refdb-api-key-<stage>` secrets of `REFDB_STAGE` (`staging` unless set to `prod`); the VM never holds the key.
+
 It takes every build setting below as an option (`--set KEY=VALUE`; not `--config FILE`, which the VM cannot read), plus `--ref` (the tronko commit, branch or tag to build with, default `main`), `--flavor`, `--volume` and `--dry-run`. `launch.sh --help` lists what it needs on your machine.
 
 The image is `Dockerfile.release`: one tronko commit and every tool the build needs, at fixed versions. CI pushes one for every commit on `main`, which the VM pulls. For any other `--ref`, build it first: `gh workflow run build-push-tronko-release.yml -f ref=<commit>`.

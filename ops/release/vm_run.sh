@@ -1,9 +1,11 @@
-# The release VM's boot script. launch.sh puts "#!/bin/bash" and these settings
-# above it and passes the result as the server's user data:
+# The release VM's boot script. launch.sh puts "#!/bin/bash", these settings and
+# vm_upload.sh above it and passes the result as the server's user data:
 #   IMAGE (the release image, tagged with its tronko commit) REGISTRY_TOKEN
 #   AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY GIT_NAME GIT_EMAIL
 #   RCRUX_COMMIT RCRUX_CURATED_DVC RCRUX_DATA_DVC RCRUX_DVC_CONFIG FORWARD_PRIMER REVERSE_PRIMER
 #   (the rcrux tag and its primers, read by launch.sh)
+#   MARKER UPLOAD_URL UPLOAD_KEY_PREFIX UPLOAD_POLICY UPLOAD_CREDENTIAL UPLOAD_DATE UPLOAD_SIGNATURE
+#   (the upload fields are empty with launch.sh --no-upload)
 #   ARGS (release_tronko.sh options)
 #
 # It holds no GitHub credential. tronko is public; the rcrux inputs come from
@@ -14,7 +16,8 @@
 # Everything it prints goes to the server's console log, which is what
 # "launch.sh logs" shows, between "TRONKO_RELEASE start" and "TRONKO_RELEASE ok
 # <branch>" or "TRONKO_RELEASE failed"; then the VM powers off, which is what
-# launch.sh waits for. TRONKO_MEM lines report the VM's memory use.
+# launch.sh waits for. TRONKO_MEM lines report the VM's memory use, and a
+# TRONKO_UPLOAD line the copy to Google Cloud Storage.
 set -euo pipefail
 exec > >(tee /var/log/tronko-release.log > /dev/console) 2>&1
 export HOME=/root
@@ -51,6 +54,13 @@ docker run --rm --ipc=host -v /work:/work \
     -e GIT_COMMITTER_NAME="$GIT_NAME" -e GIT_COMMITTER_EMAIL="$GIT_EMAIL" \
     "$IMAGE" --work /work/build --tronko-checkout /work/release \
     --rcrux-pointer /work/pointer "${ARGS[@]}"
+
+# The release's tronko/ folder goes to Google Cloud Storage too, unless
+# launch.sh was given --no-upload. It is already on the DVC remote, so a copy that fails is reported
+# (launch.sh reads the line) and the release is still handed back.
+if [ -n "$UPLOAD_POLICY" ]; then
+    upload_release /work/release/.dvc/cache/files/md5 "/work/release/databases/$MARKER/tronko.dvc" || true
+fi
 
 # publish left the checkout on its branch, one commit on origin/main: the PR's
 # title and, below it, the QC report. A few KB, so the console carries it.

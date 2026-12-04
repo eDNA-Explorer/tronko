@@ -3,10 +3,10 @@ name: Script Tests
 on:
   push:
     branches: [ "*" ]
-    paths: [ "scripts/**", "build-tronko-db.sh", "tronko-build/**", ".github/workflows/scripts.yml" ]
+    paths: [ "scripts/**", "ops/release/**", "build-tronko-db.sh", "tronko-build/**", ".github/workflows/scripts.yml" ]
   pull_request:
     branches: [ main ]
-    paths: [ "scripts/**", "build-tronko-db.sh", "tronko-build/**", ".github/workflows/scripts.yml" ]
+    paths: [ "scripts/**", "ops/release/**", "build-tronko-db.sh", "tronko-build/**", ".github/workflows/scripts.yml" ]
 
 jobs:
   scripts-tests:
