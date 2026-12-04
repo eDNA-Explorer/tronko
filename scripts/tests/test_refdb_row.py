@@ -261,6 +261,16 @@ def test_start_refuses_a_version_that_is_already_done(refdb):
     assert refdb.writes == []
 
 
+def test_start_refuses_a_version_that_is_published_and_waits_for_done(refdb):
+    refdb.add_version("CO1_Old_Name", VERSION, "tronko_published")
+
+    result = start(refdb)
+
+    assert result.returncode == 1
+    assert f"already has CO1_Old_Name {VERSION} as tronko_published" in result.stderr
+    assert refdb.writes == []
+
+
 def test_start_takes_up_the_row_of_a_build_that_failed(refdb):
     refdb.add_version("CO1_Old_Name", VERSION, "failed_tronko")
 
@@ -269,8 +279,32 @@ def test_start_takes_up_the_row_of_a_build_that_failed(refdb):
     assert len(refdb.versions) == 2
 
 
-def test_done_makes_the_version_its_primers_default(refdb):
+def test_published_leaves_done_and_the_default_to_the_sensor(refdb):
     start(refdb)
+
+    result = row(
+        refdb,
+        "step",
+        "--primer-id",
+        "CO1_Old_Name",
+        "--version",
+        VERSION,
+        "--step",
+        "tronko_published",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == (
+        f"RefDB: CO1_Old_Name {VERSION} is tronko_published; "
+        "it becomes Done once Dagster has checked its files in the reference bucket"
+    )
+    assert refdb.step("CO1_Old_Name") == "tronko_published"
+    assert refdb.primers["CO1_Old_Name"]["ltsPrimerVersionId"] == "version-1"
+
+
+def test_the_launcher_cannot_set_done(refdb):
+    start(refdb)
+    writes = list(refdb.writes)
 
     result = row(
         refdb,
@@ -283,10 +317,10 @@ def test_done_makes_the_version_its_primers_default(refdb):
         "Done",
     )
 
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == f"RefDB: CO1_Old_Name {VERSION} is Done and its primer's default version"
-    assert refdb.step("CO1_Old_Name") == "Done"
-    assert refdb.primers["CO1_Old_Name"]["ltsPrimerVersionId"] == "version-2"
+    assert result.returncode == 2
+    assert "invalid choice: 'Done'" in result.stderr
+    assert refdb.writes == writes
+    assert refdb.step("CO1_Old_Name") == "tronko_running"
 
 
 def test_a_failed_step_leaves_the_default_alone(refdb):
@@ -316,7 +350,7 @@ def test_step_does_not_make_a_row_that_was_never_started(refdb):
         "--version",
         VERSION,
         "--step",
-        "Done",
+        "tronko_published",
     )
 
     assert result.returncode == 1
@@ -475,16 +509,18 @@ def test_refdb_options_that_do_not_go_together_are_refused(tmp_path, key_file, r
     assert refdb.writes == [] and not user_data.exists()
 
 
-def test_wait_marks_the_row_done_once_published_and_copied(tmp_path, key_file, refdb):
+def test_wait_marks_the_row_published_once_published_and_copied(tmp_path, key_file, refdb):
     refdb.add_version("CO1_Old_Name", VERSION, "tronko_running")
     folder = state(tmp_path, console(), carried(refdb))
 
     result = wait(tmp_path, key_file, folder)
 
     assert result.returncode == 0, result.stderr
-    assert f"RefDB: CO1_Old_Name {VERSION} is Done and its primer's default version" in result.stdout
+    assert f"RefDB: CO1_Old_Name {VERSION} is tronko_published" in result.stdout
     assert "copied to Google Cloud Storage: 16 objects" in result.stdout
-    assert refdb.step("CO1_Old_Name") == "Done"
+    assert refdb.step("CO1_Old_Name") == "tronko_published"
+    # Done, and with it the primer's default, is the sensor's to give.
+    assert refdb.primers["CO1_Old_Name"]["ltsPrimerVersionId"] == "version-1"
     assert deleted(folder)
 
 
@@ -494,7 +530,7 @@ def test_wait_reads_properties_an_older_openstack_prints_as_text(tmp_path, key_f
     folder = state(tmp_path, console(), text)
 
     assert wait(tmp_path, key_file, folder).returncode == 0
-    assert refdb.step("CO1_Old_Name") == "Done"
+    assert refdb.step("CO1_Old_Name") == "tronko_published"
 
 
 def test_wait_keeps_the_vm_when_refdb_cannot_be_told(tmp_path, key_file, refdb):

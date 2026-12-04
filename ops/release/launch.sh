@@ -38,10 +38,13 @@
 # --tronko-version: the row is a PrimerVersion, named by its version, with step
 # "tronko_running". The Primer is --primer-id, or the one whose rcruxMarker or
 # id is the marker; --new-primer creates it when RefDB has none. "wait" sets the
-# step to "Done" once the PR is open and the copy to Google Cloud Storage has
-# succeeded; otherwise to "failed_tronko" or "failed_upload". A Done version
-# becomes its primer's default, which QC assigns with, unless the default holds
-# a release tag. The VM holds no RefDB key. The API is
+# step to "tronko_published" once the PR is open and the copy to Google Cloud
+# Storage has succeeded; otherwise to "failed_tronko" or "failed_upload". It
+# never sets "Done": the copy is in a drop-off bucket, so the primer-ready
+# sensor in edna-explorer-data-pipelines sets it, once the files are in the
+# reference bucket. A Done version becomes its primer's default, which QC
+# assigns with, unless the default holds a release tag. The VM holds no RefDB
+# key. The API is
 # REFDB_API_URL and REFDB_API_KEY, or the refdb-api-url/key secrets of
 # REFDB_STAGE (staging unless it is set to prod).
 #
@@ -141,7 +144,7 @@ wait_for() {
                 [[ "$result" == *"-tronko-$version" ]] \
                     || die "the VM published ${result#TRONKO_RELEASE ok }, not the $version RefDB has a row for; $1 is kept"
                 case "$upload" in
-                    "TRONKO_UPLOAD ok "*) refdb_step "$primer" "$version" Done ;;
+                    "TRONKO_UPLOAD ok "*) refdb_step "$primer" "$version" tronko_published ;;
                     *) refdb_step "$primer" "$version" failed_upload ;;
                 esac
             fi
@@ -219,7 +222,7 @@ if [ "$UPLOAD" = 1 ]; then
     [[ "$UPLOAD_HOURS" =~ ^[1-9][0-9]*$ ]] || die "UPLOAD_HOURS must be a whole number of hours, not $UPLOAD_HOURS"
 fi
 if [ "$REFDB" = 1 ]; then
-    [ "$UPLOAD" = 1 ] || die "--refdb does not go with --no-upload: a version is Done once its files are on Google Cloud Storage too"
+    [ "$UPLOAD" = 1 ] || die "--refdb does not go with --no-upload: a version becomes Done only once its files are on Google Cloud Storage"
     [ -n "$TRONKO_VERSION" ] || die "--refdb needs --tronko-version: the row is named by its version before the build"
     [[ -z "$PRIMER_ID" || "$PRIMER_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "--primer-id is not a primer id: $PRIMER_ID"
 elif [ -n "$PRIMER_ID" ] || [ "$NEW_PRIMER" = 1 ]; then

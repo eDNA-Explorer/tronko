@@ -40,7 +40,9 @@ A copy that fails does not fail the release, which is already on the `tronko` re
 `--refdb` gives the release its row in RefDB before the VM exists (it needs `--tronko-version`, and does not go with `--no-upload`).
 The row is a PrimerVersion named by the release's version, with step `tronko_running`, on the Primer whose `rcruxMarker` or id is the marker, or on `--primer-id`.
 `--new-primer` creates the Primer when RefDB has none; it is never created otherwise, because some rcrux markers are RefDB primers under an older name.
-`launch.sh wait` sets the step to `Done` once the PR is open and the copy to Google Cloud Storage has succeeded, and to `failed_tronko` or `failed_upload` otherwise.
+`launch.sh wait` sets the step to `tronko_published` once the PR is open and the copy to Google Cloud Storage has succeeded, and to `failed_tronko` or `failed_upload` otherwise.
+It never sets `Done`: the copy is in the drop-off bucket, and the launcher cannot see the reference bucket.
+The primer-ready sensor in edna-explorer-data-pipelines sets `Done`, once the release is tagged and its files are in the reference bucket.
 RefDB then weighs the version for its primer's default, the one QC assigns with: the newest `Done` version takes it unless the default holds a release tag.
 So use `--refdb` only where QC can read the release from the DVC objects.
 The launcher refuses a RefDB API that would make the unfinished row the default at once.

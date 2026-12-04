@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""A release's row in RefDB: made before the build, marked Done after it.
+"""A release's row in RefDB: made before the build, marked published after it.
 
 launch.sh --refdb runs this on the launcher's machine; the VM holds no RefDB key.
 
     refdb_row.py start --marker M --version v1.0.0 --forward SEQ --reverse SEQ \
         [--primer-id ID] [--new-primer]
-    refdb_row.py step --primer-id ID --version v1.0.0 --step Done
+    refdb_row.py step --primer-id ID --version v1.0.0 --step tronko_published
 
 start finds the release's Primer and gives it a PrimerVersion with step
 "tronko_running", then prints the Primer's id. The Primer is --primer-id, or the
@@ -13,8 +13,11 @@ one whose rcruxMarker or id is the marker. It is created only with --new-primer:
 some rcrux markers are renames of a primer RefDB has under an older name, and a
 second Primer for it would split its versions.
 
-step sets the version's step: "Done" once the release is published and copied,
-"failed_tronko" or "failed_upload" otherwise.
+step sets the version's step: "tronko_published" once the release is published
+and copied, "failed_tronko" or "failed_upload" otherwise. It never sets "Done":
+the copy lands in a drop-off bucket, and the launcher cannot see the reference
+bucket QC reads. The primer-ready sensor in edna-explorer-data-pipelines sets
+"Done", once it has checked the release's files there.
 
 RefDB weighs a version for its primer's default (LTS), which is what QC assigns
 with, when the version becomes Done: the newest Done one takes it, unless the
@@ -36,8 +39,9 @@ import urllib.parse
 import urllib.request
 
 RUNNING = "tronko_running"
+PUBLISHED = "tronko_published"
 DONE = "Done"
-STEPS = (DONE, "failed_tronko", "failed_upload")
+STEPS = (PUBLISHED, "failed_tronko", "failed_upload")
 
 
 class RefdbError(Exception):
@@ -137,8 +141,10 @@ def start(
         api, primers, marker, (forward.strip().upper(), reverse.strip().upper()), primer_id, new_primer
     )
     existing = api.version(primer["id"], version)
-    if existing and existing.get("step") == DONE:
-        raise RefdbError(f"RefDB already has {primer['id']} {version} as Done; release another version")
+    if existing and existing.get("step") in (DONE, PUBLISHED):
+        raise RefdbError(
+            f"RefDB already has {primer['id']} {version} as {existing['step']}; release another version"
+        )
     row = api.set_step(primer["id"], version, RUNNING)
     default = api.primer(primer["id"]).get("ltsPrimerVersionId")
     if default == row["id"] or default != primer.get("ltsPrimerVersionId"):
@@ -152,11 +158,13 @@ def start(
 def step(api: Refdb, primer_id: str, version: str, name: str) -> str:
     if api.version(primer_id, version) is None:
         raise RefdbError(f"RefDB has no version {version} of {primer_id}; it is made when the build is launched")
-    row = api.set_step(primer_id, version, name)
-    if name != DONE:
+    api.set_step(primer_id, version, name)
+    if name != PUBLISHED:
         return f"RefDB: {primer_id} {version} is {name}"
-    default = api.primer(primer_id).get("ltsPrimerVersionId") == row["id"]
-    return f"RefDB: {primer_id} {version} is Done" + (" and its primer's default version" if default else "")
+    return (
+        f"RefDB: {primer_id} {version} is {name}; "
+        "it becomes Done once Dagster has checked its files in the reference bucket"
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
