@@ -1,0 +1,9 @@
+outs:
+- md5: 35994c03668d0969853a33e2bef1cf4e.dir
+  size: 1971064794
+  nfiles: 4
+  hash: md5
+  path: tronko_holdout
+meta:
+  tronko_release_version: v1.0.0
+  rcrux_tag: ITS1_ITS1catta_ITS2ngs_v1.0.0
