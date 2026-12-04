@@ -22,6 +22,7 @@ from test_release_upload import MARKER, launch
 SCRIPT = Path(__file__).resolve().parents[1] / "refdb_row.py"
 KEY = "refdb-test-key"
 VERSION = "v1.0.0"
+TAG = f"{MARKER}_tronko_{VERSION}"
 VM = "tronko-release-co1-upload-01010000"
 
 
@@ -97,6 +98,11 @@ class StandIn:
                     **payload,
                 }
             )
+            tag = payload.get("gitTag")
+            if tag and any(v.get("gitTag") == tag and v is not row for v in self.versions):
+                return 409, {"detail": f"gitTag {tag} already belongs to another version"}
+            if tag:
+                row["gitTag"] = tag
             became_done = payload["step"] == "Done" and row["step"] != "Done"
             row["step"] = payload["step"]
             if not found:
@@ -300,6 +306,50 @@ def test_published_leaves_done_and_the_default_to_the_sensor(refdb):
     )
     assert refdb.step("CO1_Old_Name") == "tronko_published"
     assert refdb.primers["CO1_Old_Name"]["ltsPrimerVersionId"] == "version-1"
+
+
+def test_published_records_the_release_tag(refdb):
+    start(refdb)
+
+    result = row(
+        refdb, "step", "--primer-id", "CO1_Old_Name", "--version", VERSION,
+        "--step", "tronko_published", "--git-tag", TAG,
+    )  # fmt: skip
+
+    assert result.returncode == 0, result.stderr
+    assert f"RefDB: CO1_Old_Name {VERSION} is tronko_published as {TAG};" in result.stdout
+    assert refdb.writes[-1] == (
+        "/v1/primer-versions",
+        {"primerId": "CO1_Old_Name", "version": VERSION, "step": "tronko_published", "gitTag": TAG},
+    )
+
+
+def test_a_refused_tag_leaves_the_row_as_it_was(refdb):
+    refdb.add_version("CO1_Old_Name", "v0.9.0", "Done")["gitTag"] = TAG
+    start(refdb)
+
+    result = row(
+        refdb, "step", "--primer-id", "CO1_Old_Name", "--version", VERSION,
+        "--step", "tronko_published", "--git-tag", TAG,
+    )  # fmt: skip
+
+    assert result.returncode == 1
+    assert "RefDB answered 409" in result.stderr and "already belongs to another version" in result.stderr
+    assert refdb.step("CO1_Old_Name") == "tronko_running"
+
+
+def test_a_tag_only_goes_with_published(refdb):
+    start(refdb)
+    writes = list(refdb.writes)
+
+    result = row(
+        refdb, "step", "--primer-id", "CO1_Old_Name", "--version", VERSION,
+        "--step", "failed_upload", "--git-tag", TAG,
+    )  # fmt: skip
+
+    assert result.returncode == 2
+    assert "--git-tag goes with --step tronko_published" in result.stderr
+    assert refdb.writes == writes
 
 
 def test_published_does_not_take_done_back(refdb):
@@ -537,9 +587,11 @@ def test_wait_marks_the_row_published_once_published_and_copied(tmp_path, key_fi
     result = wait(tmp_path, key_file, folder)
 
     assert result.returncode == 0, result.stderr
-    assert f"RefDB: CO1_Old_Name {VERSION} is tronko_published" in result.stdout
+    assert f"RefDB: CO1_Old_Name {VERSION} is tronko_published as {TAG};" in result.stdout
     assert "copied to Google Cloud Storage: 16 objects" in result.stdout
     assert refdb.step("CO1_Old_Name") == "tronko_published"
+    # The tag the merge will make, which the sensor finds the release by.
+    assert refdb.versions[-1]["gitTag"] == TAG
     # Done, and with it the primer's default, is the sensor's to give.
     assert refdb.primers["CO1_Old_Name"]["ltsPrimerVersionId"] == "version-1"
     assert deleted(folder)

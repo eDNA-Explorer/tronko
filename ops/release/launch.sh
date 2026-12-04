@@ -42,7 +42,8 @@
 # Storage has succeeded; otherwise to "failed_tronko" or "failed_upload". It
 # never sets "Done": the copy is in a drop-off bucket, so the primer-ready
 # sensor in edna-explorer-data-pipelines sets it, once the files are in the
-# reference bucket. A Done version becomes its primer's default, which QC
+# reference bucket. That sensor finds the release by its tag, so "wait" records
+# the tag (<marker>_tronko_<version>) on the row too. A Done version becomes its primer's default, which QC
 # assigns with, unless the default holds a release tag. The VM holds no RefDB
 # key. The API is
 # REFDB_API_URL and REFDB_API_KEY, or the refdb-api-url/key secrets of
@@ -85,7 +86,7 @@ refdb_env() {
     export REFDB_API_URL="$url" REFDB_API_KEY
 }
 
-refdb_step() { python3 "$HERE/../../scripts/refdb_row.py" step --primer-id "$1" --version "$2" --step "$3"; }
+refdb_step() { python3 "$HERE/../../scripts/refdb_row.py" step --primer-id "$1" --version "$2" --step "$3" ${4:+--git-tag "$4"}; }
 
 delete() {
     local volumes
@@ -123,7 +124,7 @@ wait_for() {
     openstack server show "$1" > /dev/null  # no such VM stops here; a later lost connection only retries
     echo "waiting for $1 (Ctrl-C is safe; '$0 wait $1' picks it up again)"
     until [ "$(openstack server show "$1" -f value -c status)" = SHUTOFF ]; do sleep 60; done
-    local console result upload primer version url stage
+    local console result upload primer version url stage tag
     console="$(openstack console log show "$1" | tr -d '\r')"
     result="$(grep -o 'TRONKO_RELEASE .*' <<< "$console" | tail -1 || true)"
     # A VM launched with --refdb carries its RefDB row: the primer, the version and which RefDB.
@@ -141,10 +142,13 @@ wait_for() {
             # cannot be reached, "wait" again finds the PR open and marks it.
             if [ "${primer:--}" != - ]; then
                 refdb_env "${url#-}" "${stage#-}"
-                [[ "$result" == *"-tronko-$version" ]] \
+                [[ "$result" == "TRONKO_RELEASE ok publish/"*"-tronko-$version" ]] \
                     || die "the VM published ${result#TRONKO_RELEASE ok }, not the $version RefDB has a row for; $1 is kept"
+                # The tag the merge will make, from the branch publish/<marker>-tronko-<version>.
+                tag="${result#TRONKO_RELEASE ok publish/}"
+                tag="${tag%"-tronko-$version"}_tronko_$version"
                 case "$upload" in
-                    "TRONKO_UPLOAD ok "*) refdb_step "$primer" "$version" tronko_published ;;
+                    "TRONKO_UPLOAD ok "*) refdb_step "$primer" "$version" tronko_published "$tag" ;;
                     *) refdb_step "$primer" "$version" failed_upload ;;
                 esac
             fi

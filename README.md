@@ -43,6 +43,7 @@ The row is a PrimerVersion named by the release's version, with step `tronko_run
 `launch.sh wait` sets the step to `tronko_published` once the PR is open and the copy to Google Cloud Storage has succeeded, and to `failed_tronko` or `failed_upload` otherwise.
 It never sets `Done`: the copy is in the drop-off bucket, and the launcher cannot see the reference bucket.
 The primer-ready sensor in edna-explorer-data-pipelines sets `Done`, once the release is tagged and its files are in the reference bucket.
+It finds the release by its tag, so `launch.sh wait` records the tag (`<marker>_tronko_<version>`) on the row with `tronko_published`; the tag itself is made when the PR is merged.
 RefDB then weighs the version for its primer's default, the one QC assigns with: the newest `Done` version takes it unless the default holds a release tag.
 So use `--refdb` only where QC can read the release from the DVC objects.
 The launcher refuses a RefDB API that would make the unfinished row the default at once.

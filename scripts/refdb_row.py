@@ -5,7 +5,8 @@ launch.sh --refdb runs this on the launcher's machine; the VM holds no RefDB key
 
     refdb_row.py start --marker M --version v1.0.0 --forward SEQ --reverse SEQ \
         [--primer-id ID] [--new-primer]
-    refdb_row.py step --primer-id ID --version v1.0.0 --step tronko_published
+    refdb_row.py step --primer-id ID --version v1.0.0 --step tronko_published \
+        --git-tag MARKER_tronko_v1.0.0
 
 start finds the release's Primer and gives it a PrimerVersion with step
 "tronko_running", then prints the Primer's id. The Primer is --primer-id, or the
@@ -18,6 +19,11 @@ and copied, "failed_tronko" or "failed_upload" otherwise. It never sets "Done":
 the copy lands in a drop-off bucket, and the launcher cannot see the reference
 bucket QC reads. The primer-ready sensor in edna-explorer-data-pipelines sets
 "Done", once it has checked the release's files there.
+
+That sensor only takes a version that names its release tag, so --git-tag
+records it with "tronko_published". The tag is not in git until the publish PR
+is merged; the sensor waits for it. RefDB refuses a tag for another primer, or
+one another version holds.
 
 RefDB weighs a version for its primer's default (LTS), which is what QC assigns
 with, when the version becomes Done: the newest Done one takes it, unless the
@@ -86,8 +92,11 @@ class Refdb:
         quoted = (urllib.parse.quote(primer_id, safe=""), urllib.parse.quote(version, safe=""))
         return self.call("GET", "/v1/primer-versions/by-primer/%s/%s" % quoted, missing_ok=True)
 
-    def set_step(self, primer_id: str, version: str, step: str) -> dict:
-        return self.call("POST", "/v1/primer-versions", {"primerId": primer_id, "version": version, "step": step})
+    def set_step(self, primer_id: str, version: str, step: str, git_tag: str | None = None) -> dict:
+        payload = {"primerId": primer_id, "version": version, "step": step}
+        if git_tag:
+            payload["gitTag"] = git_tag
+        return self.call("POST", "/v1/primer-versions", payload)
 
 
 def sequences(record: dict) -> tuple[str, str]:
@@ -155,18 +164,18 @@ def start(
     return primer["id"]
 
 
-def step(api: Refdb, primer_id: str, version: str, name: str) -> str:
+def step(api: Refdb, primer_id: str, version: str, name: str, git_tag: str | None = None) -> str:
     existing = api.version(primer_id, version)
     if existing is None:
         raise RefdbError(f"RefDB has no version {version} of {primer_id}; it is made when the build is launched")
     if name == PUBLISHED and existing.get("step") == DONE:
         # "wait" can run again after the sensor has promoted the row.
         return f"RefDB: {primer_id} {version} is already Done"
-    api.set_step(primer_id, version, name)
+    api.set_step(primer_id, version, name, git_tag)
     if name != PUBLISHED:
         return f"RefDB: {primer_id} {version} is {name}"
     return (
-        f"RefDB: {primer_id} {version} is {name}; "
+        f"RefDB: {primer_id} {version} is {name}{f' as {git_tag}' if git_tag else ''}; "
         "it becomes Done once Dagster has checked its files in the reference bucket"
     )
 
@@ -185,7 +194,10 @@ def main(argv: list[str] | None = None) -> int:
     p_step.add_argument("--primer-id", required=True)
     p_step.add_argument("--version", required=True)
     p_step.add_argument("--step", required=True, choices=STEPS)
+    p_step.add_argument("--git-tag")
     args = parser.parse_args(argv)
+    if args.command == "step" and args.git_tag and args.step != PUBLISHED:
+        parser.error(f"--git-tag goes with --step {PUBLISHED}")
 
     url, key = os.environ.get("REFDB_API_URL"), os.environ.get("REFDB_API_KEY")
     if not url or not key:
@@ -196,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "start":
             print(start(api, args.marker, args.version, args.forward, args.reverse, args.primer_id, args.new_primer))
         else:
-            print(step(api, args.primer_id, args.version, args.step))
+            print(step(api, args.primer_id, args.version, args.step, args.git_tag))
     except RefdbError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
