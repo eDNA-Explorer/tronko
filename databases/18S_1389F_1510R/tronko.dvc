@@ -1,0 +1,9 @@
+outs:
+- md5: 1e71abbf3e0b274391d2802e49b5d586.dir
+  size: 340519466
+  nfiles: 15
+  hash: md5
+  path: tronko
+meta:
+  tronko_release_version: v1.0.0
+  rcrux_tag: 18S_1389F_1510R_v1.0.0
