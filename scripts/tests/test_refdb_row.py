@@ -302,6 +302,27 @@ def test_published_leaves_done_and_the_default_to_the_sensor(refdb):
     assert refdb.primers["CO1_Old_Name"]["ltsPrimerVersionId"] == "version-1"
 
 
+def test_published_does_not_take_done_back(refdb):
+    """``wait`` run again after the sensor promoted the row."""
+    refdb.add_version("CO1_Old_Name", VERSION, "Done")
+
+    result = row(
+        refdb,
+        "step",
+        "--primer-id",
+        "CO1_Old_Name",
+        "--version",
+        VERSION,
+        "--step",
+        "tronko_published",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == f"RefDB: CO1_Old_Name {VERSION} is already Done"
+    assert refdb.step("CO1_Old_Name") == "Done"
+    assert refdb.writes == []
+
+
 def test_the_launcher_cannot_set_done(refdb):
     start(refdb)
     writes = list(refdb.writes)

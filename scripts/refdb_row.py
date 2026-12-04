@@ -156,8 +156,12 @@ def start(
 
 
 def step(api: Refdb, primer_id: str, version: str, name: str) -> str:
-    if api.version(primer_id, version) is None:
+    existing = api.version(primer_id, version)
+    if existing is None:
         raise RefdbError(f"RefDB has no version {version} of {primer_id}; it is made when the build is launched")
+    if name == PUBLISHED and existing.get("step") == DONE:
+        # "wait" can run again after the sensor has promoted the row.
+        return f"RefDB: {primer_id} {version} is already Done"
     api.set_step(primer_id, version, name)
     if name != PUBLISHED:
         return f"RefDB: {primer_id} {version} is {name}"
