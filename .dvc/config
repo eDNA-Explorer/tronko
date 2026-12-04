@@ -6,3 +6,5 @@
     endpointurl = https://js2.jetstream-cloud.org:8001/
 ['remote "gcs"']
     url = gs://edna-dvc-data/tronko-databases
+['remote "refdbs"']
+    url = gs://edna-reference-databases/tronko-databases
