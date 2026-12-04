@@ -30,6 +30,8 @@ The VM gets the storage keys and no GitHub credential. Before launching, the lau
 The launcher also copies the release's `tronko/` folder to Google Cloud Storage, under `UPLOAD_TO` (default `gs://edna-explorer-ref-dbs/tronko-databases`); `--no-upload` leaves that out.
 The copy is the folder's DVC objects (`files/md5/...`, its `.dir` manifest last), the same layout as on the `tronko` remote.
 That bucket is only a drop-off: a transfer job moves what lands there into the reference bucket, so nothing pulls from `UPLOAD_TO` itself.
+The reference bucket's copy is the `refdbs` DVC remote (`gs://edna-reference-databases/tronko-databases`), which is where a release is read from: `dvc pull -r refdbs databases/<marker>/tronko.dvc`, or `dvc.api.open(path, repo=..., rev=<tag>, remote="refdbs")`.
+DVC reads `.dvc/config` as it was at the tag, so a tag made before the remote was added does not have it; there, give the URL with the call (`remote_config={"url": ...}`).
 `tronko_holdout/` is not copied.
 The VM gets no Google credential for it: the launcher signs an upload policy for that one folder with the `js2-worker` key, good for `UPLOAD_HOURS` (default 48, which has to outlast the build), and the VM uploads with `curl`.
 Anyone who can read the VM's user data in that time can write, and overwrite, objects under that folder.
