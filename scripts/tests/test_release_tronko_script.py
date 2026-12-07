@@ -104,6 +104,7 @@ def _build_repos(tmp_path: Path) -> None:
         shutil.copy2(SCRIPTS / name, tronko / "scripts" / name)
     (tronko / "lib").mkdir()
     shutil.copy2(REPO / "lib" / "tronko-db.sh", tronko / "lib" / "tronko-db.sh")
+    shutil.copy2(REPO / "VERSION", tronko / "VERSION")
     git(tmp_path, "init", "-q", "-b", "main", str(tronko))
     subprocess.run(["dvc", "init", "-q"], cwd=tronko, check=True)
     tronko_remote = tmp_path / "tronko-remote"
@@ -176,8 +177,10 @@ def test_one_cluster_build_is_published_with_its_settings(env):
     assert result.returncode == 0, result.stdout + result.stderr
     checkout, work = env["checkout"], env["tmp"] / "work"
 
+    # named for the tronko code that built it
+    code = (REPO / "VERSION").read_text().strip()
     branch = git(checkout, "rev-parse", "--abbrev-ref", "HEAD")
-    assert branch == f"publish/{MARKER}-tronko-v1.0.0"
+    assert branch == f"publish/{MARKER}-tronko-v{code}.0"
     assert git(checkout, "ls-remote", "--heads", "origin", branch)
     # The release is stored in tronko's DVC remote; rcrux's holds only its own tier.
     rcrux_objects = sum(1 for p in env["rcrux_remote"].rglob("*") if p.is_file())
@@ -185,8 +188,10 @@ def test_one_cluster_build_is_published_with_its_settings(env):
     meta = published(env)
     assert meta["tronko_sha"] == git(env["tronko"], "rev-parse", "HEAD")
     assert meta["rcrux_tag"] == RCRUX_TAG
+    assert meta["tronko_version"] == f"v{code}.0"
 
     params = meta["build_params"]
+    assert params["tronko_code_version"] == code
     assert params["build"] == {"pipeline": "stand-in", "tree_tool": "veryfasttree"}
     assert params["config_files"] == ["scripts/tronko_build.conf"]
     assert params["settings"]["PARTITION"] == "sum_of_pairs"

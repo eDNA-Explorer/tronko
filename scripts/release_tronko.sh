@@ -29,7 +29,7 @@
 #       --tronko-checkout ~/tronko-release [--work DIR] [--steps fetch,build,publish] \
 #       [--config FILE]... [--set KEY=VALUE]... [--threads N] \
 #       [--sp-threshold 0.1 | --min-leaf 500] [--cluster-cutoff N] \
-#       [--tronko-version v2.0.0 | --bump minor] [--replace] [--push] [--print-config]
+#       [--tronko-version v1.2.1] [--replace] [--push] [--print-config]
 #
 # Needs on PATH: famsa, the tree tool (VeryFastTree, FastTree or
 # raxmlHPC-PTHREADS), nw_reroot, bwa, git, dvc; plus AWS credentials for the
@@ -104,7 +104,6 @@ while [ $# -gt 0 ]; do
         --sp-threshold) OVERRIDES+=("set:PARTITION=sum_of_pairs" "set:SP_THRESHOLD=$2"); shift 2 ;;
         --min-leaf) OVERRIDES+=("set:PARTITION=min_leaf" "set:MIN_LEAF=$2"); shift 2 ;;
         --tronko-version) PUBLISH_OPTS+=(--tronko-version "$2"); shift 2 ;;
-        --bump) PUBLISH_OPTS+=(--bump "$2"); shift 2 ;;
         --replace) PUBLISH_OPTS+=(--replace); shift ;;
         --push) PUBLISH_OPTS+=(--push-branch); shift ;;
         --print-config) PRINT_CONFIG=1; shift ;;
@@ -305,6 +304,8 @@ json.dump(
     {
         "script": "scripts/release_tronko.sh",
         "tronko_sha": env["TB_TRONKO_SHA"],
+        # The release is named for it: <marker>_tronko_vX.Y.Z is tronko code X.Y.
+        "tronko_code_version": (repo / "VERSION").read_text().strip(),
         "rcrux_tag": json.load(open(env["TB_INPUTS"]))["rcrux_tag"],
         "input_tier": "lca",
         "config_files": config_files,

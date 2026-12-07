@@ -1,0 +1,56 @@
+name: Version check
+
+# A tronko release is named for the tronko code that built it
+# (<marker>_tronko_vX.Y.Z is tronko X.Y; see scripts/tronko_release.py), so two
+# commits with the same VERSION must build the same tree from the same inputs.
+# This fails a PR that changes the build code and leaves VERSION as main has it.
+#
+# The build code is the paths below: what compiles into or drives a build, and
+# what writes a published file. tronko-assign and the publish tooling
+# (scripts/tronko_release.py) are not, except the script that builds the pinned
+# BWA-MEM3 whose index is published. VERSION is listed so that a change to it
+# alone is checked too: it may only go up.
+
+on:
+  pull_request:
+    # edited: a stacked PR retargeted to main is checked without a new push.
+    types: [opened, synchronize, reopened, edited]
+    branches: [main]
+    paths:
+      - "tronko-build/**"
+      - "tronko-convert/**"
+      - "ancestralclust/**"
+      - "pasta/**"
+      - "lib/**"
+      - "build-tronko-db.sh"
+      - "Dockerfile.release"
+      - "scripts/release_tronko.sh"
+      - "scripts/lineage_taxids.py"
+      - "bin/**"
+      - "tronko-assign/scripts/build_bwa_mem3.sh"
+      - "VERSION"
+      - "scripts/tronko_build.conf"
+      - "scripts/tronko_build.d/**"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build code changed, so VERSION must go up
+        run: |
+          base="origin/${{ github.base_ref }}"
+          old="$(git show "$base:VERSION" 2>/dev/null || true)" new="$(cat VERSION)"
+          echo "main is tronko ${old:-unversioned}, this PR is tronko $new"
+          [[ "$new" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::VERSION must look like 1.2, got '$new'"; exit 1; }
+          # Higher as numbers (1.10 is above 1.9); main without a VERSION accepts any.
+          if [ -n "$old" ] && [ "$(printf '%s\n' "$old" "$new" | sort -V | tail -1)" != "$new" -o "$old" = "$new" ]; then
+            echo "::error::VERSION is $new and main has $old; a change to the build code must raise it"
+            exit 1
+          fi

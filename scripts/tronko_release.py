@@ -17,9 +17,12 @@ storage on both sides:
             required), then in a tronko checkout:
             dvc add databases/{marker}/tronko, dvc push -r tronko, and commit
             tronko.dvc on a publish branch.
-            The version is the next after this marker's tronko tags unless
-            given, and is stamped into tronko.dvc as meta.tronko_release_version,
-            beside the rcrux tag the build came from.
+            The version is vX.Y.Z: X.Y is the version of the tronko code
+            that built the tree (the VERSION file, which the build records
+            in its settings), the same for every marker, and Z counts this
+            marker's releases under it (0 for the first). It is stamped into
+            tronko.dvc as meta.tronko_release_version, beside the rcrux tag
+            the build came from.
 4. tag      Automatic: when the branch merges, the tronko repository's "Tag
             tronko releases" workflow tags {marker}_tronko_v{version} there.
             `tag` does the same by hand, for a merge the workflow did not tag.
@@ -29,7 +32,7 @@ Usage:
     python tronko_release.py publish --marker MARKER --build-dir DIR --inputs DIR/inputs.json \
         --build-log build.log --build-params params.json --tronko-checkout PATH \
         --tronko-sha <commit that built the tree, or set TRONKO_REF> \
-        [--tronko-version v2.0.0 | --bump major|minor|patch]
+        [--tronko-version v1.2.1]
     python tronko_release.py tag --marker MARKER [--tronko-version v1.0.0] [--tronko-checkout PATH]
     python tronko_release.py add-lineage-taxids --marker MARKER --tronko-checkout PATH --work DIR
 
@@ -174,11 +177,9 @@ def tronko_tag(marker: str, version: str) -> str:
     return f"{marker}_tronko_{check_version(version)}"
 
 
-# Versions are chosen the way rcrux-py's `rcrux release` chooses them, and the
-# chosen one is stamped into tronko.dvc as meta.tronko_release_version so the merge
-# can be tagged from git alone.
-BUMPS = ("major", "minor", "patch")
-FIRST_VERSION = "v1.0.0"
+# Versions are chosen the way rcrux-py's `rcrux release` chooses them: named for
+# the code that built the release. The chosen one is stamped into tronko.dvc as
+# meta.tronko_release_version so the merge can be tagged from git alone.
 META_KEY = "tronko_release_version"
 
 
@@ -188,18 +189,12 @@ def tronko_versions(tags: list[str], marker: str) -> list[str]:
     return [m.group(1) for t in tags if (m := pattern.fullmatch(t))]
 
 
-def next_version(existing: list[str], bump: str = "minor") -> str:
-    """The version after the highest existing one; v1.0.0 for a first release."""
-    if bump not in BUMPS:
-        raise ValueError(f"bump must be one of {BUMPS}, got {bump!r}")
-    if not existing:
-        return FIRST_VERSION
-    major, minor, patch = max(tuple(int(n) for n in v[1:].split(".")) for v in existing)
-    if bump == "major":
-        return f"v{major + 1}.0.0"
-    if bump == "minor":
-        return f"v{major}.{minor + 1}.0"
-    return f"v{major}.{minor}.{patch + 1}"
+def next_version(existing: list[str], code: str) -> str:
+    """This marker's next release under tronko code version ``code`` (``X.Y``): vX.Y.0, then vX.Y.1."""
+    if not re.fullmatch(r"\d+\.\d+", code):
+        raise ValueError(f"tronko code version must look like 1.2, got {code!r}")
+    patches = [int(v.rsplit(".", 1)[1]) for v in existing if v.startswith(f"v{code}.")]
+    return f"v{code}.{max(patches) + 1 if patches else 0}"
 
 
 def known_tags(repo: Path) -> list[str]:
@@ -231,16 +226,19 @@ def stamp_pointer(pointer: Path, version: str, **extra: str) -> None:
 
 
 def choose_version(
-    checkout: Path, marker: str, requested: str | None, bump: str, base: str = "HEAD"
+    checkout: Path, marker: str, requested: str | None, code: str, base: str = "HEAD"
 ) -> str:
-    """The requested version if free, else the next after this marker's tronko tags.
+    """The marker's next version under tronko code version ``code`` (``X.Y``).
 
-    A version stamped in ``base``'s tronko.dvc but not yet tagged (merged, tag
-    pending) counts too, so versions only increase.
+    A requested version must be free and carry that code version. A version
+    stamped in ``base``'s tronko.dvc but not yet tagged (merged, tag pending)
+    counts too, so versions only increase.
     """
     tagged = tronko_versions(known_tags(checkout), marker)
     if requested is not None:
         check_version(requested)
+        if not requested.startswith(f"v{code}."):
+            raise ValueError(f"{requested} is not a v{code}.* version; tronko {code} built {marker}")
         if requested in tagged:
             raise ValueError(f"Tag {tronko_tag(marker, requested)} already exists")
         return requested
@@ -252,7 +250,7 @@ def choose_version(
         check=False,
     )
     pending = read_pointer_version(on_base.stdout) if on_base.returncode == 0 else None
-    return next_version(tagged + ([pending] if pending else []), bump)
+    return next_version(tagged + ([pending] if pending else []), code)
 
 
 # ---------------------------------------------------------------------------
@@ -909,16 +907,16 @@ def publish(
     replace: bool = False,
     push_branch: bool = False,
     dry_run: bool = False,
-    bump: str = "minor",
     tronko_sha: str | None = None,
     base_branch: str = "main",
 ) -> dict:
     """Track a finished build in the tronko repository's DVC and commit it on a branch.
 
     The branch starts from the latest ``origin/<base_branch>``, whatever the
-    checkout had checked out. With no ``version``, the next one after this
-    marker's tronko tags is used. If any step after the branch is created
-    fails, the checkout is put back as it was, so publish can simply be rerun.
+    checkout had checked out. The version is named for the tronko code
+    that built the tree, which the build settings record (``choose_version``).
+    If any step after the branch is created fails, the checkout is put back as
+    it was, so publish can simply be rerun.
     """
     if version is not None:
         check_version(version)
@@ -953,7 +951,7 @@ def publish(
 
         with DVCFileSystem(str(repo), rev=base).open(f"{marker_path}/tronko/{METADATA_FILENAME}") as handle:
             previous = json.load(handle)
-    version = choose_version(repo, marker, version, bump, base)
+    version = choose_version(repo, marker, version, params["tronko_code_version"], base)
     metadata = build_metadata(
         marker,
         version,
@@ -1113,9 +1111,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_pub.add_argument(
         "--tronko-version",
-        help="e.g. v2.0.0. Default: the next after this marker's tronko tags (see --bump)",
+        help="It must carry the tronko code version that built the tree (tronko 1.2 -> "
+        "v1.2.*). Default: this marker's next under that version",
     )
-    p_pub.add_argument("--bump", choices=BUMPS, default="minor")
     p_pub.add_argument(
         "--tronko-sha",
         help="Commit of the tronko that built the tree (default: $TRONKO_REF; one is required)",
@@ -1178,7 +1176,6 @@ def main(argv: list[str] | None = None) -> int:
                 args.replace,
                 args.push_branch,
                 args.dry_run,
-                args.bump,
                 args.tronko_sha,
                 args.base_branch,
             )
