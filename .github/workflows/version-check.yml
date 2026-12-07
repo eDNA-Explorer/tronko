@@ -13,6 +13,8 @@ name: Version check
 
 on:
   pull_request:
+    # edited: a stacked PR retargeted to main is checked without a new push.
+    types: [opened, synchronize, reopened, edited]
     branches: [main]
     paths:
       - "tronko-build/**"
