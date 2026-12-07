@@ -958,7 +958,7 @@ def publish(
     code = params["tronko_code_version"]
     settings = settings_id([f"{k}={v}" for k, v in params["settings"].items()])
     built_from = (inputs["rcrux_tag"], settings)
-    run(["git", "fetch", "--tags", "origin"], cwd=repo)
+    run(["git", "fetch", "--force", "--tags", "origin"], cwd=repo)
     for earlier in tronko_versions(known_tags(repo), marker):
         tag = tronko_tag(marker, earlier)
         shown = subprocess.run(

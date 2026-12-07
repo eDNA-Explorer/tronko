@@ -365,9 +365,19 @@ esac""" % (MARKER, MARKER, MARKER, MARKER, identity)
     assert f"{MARKER}_tronko_v2.0.0 was already built by tronko 2.0 from {MARKER}_v1.0.0" in result.stderr
     assert not user_data.exists()  # no VM
 
+    # The VM has other CPUs than this machine: the thread count is not the model's.
+    result, user_data = launch(tmp_path, key_file, "--threads", "3", stubs={"gh": gh})
+    assert "was already built" in result.stderr and not user_data.exists()
+
     # Another setting is another model.
     result, user_data = launch(tmp_path, key_file, "--set", "SP_THRESHOLD=0.42", stubs={"gh": gh})
     assert "was already built" not in result.stderr and user_data.exists()
+
+    # Another tronko than this checkout's has its own settings: left to publish.
+    user_data.unlink()
+    other = gh.replace("echo 2.0 ;;", "echo 2.1 ;;").replace("_tronko_v2.0.", "_tronko_v2.1.")
+    result, user_data = launch(tmp_path, key_file, stubs={"gh": other})
+    assert "only publish checks" in result.stderr and user_data.exists()
 
 
 def test_launch_hands_the_vm_a_policy_and_no_key(tmp_path, key_file):
