@@ -100,7 +100,7 @@ def _build_repos(tmp_path: Path) -> None:
     # A tronko checkout holding the scripts, committed, so its HEAD is the sha.
     tronko = tmp_path / "tronko"
     (tronko / "scripts").mkdir(parents=True)
-    for name in ("release_tronko.sh", "tronko_release.py", "lineage_taxids.py", "rcrux_primers.py", "tronko_build.conf"):
+    for name in ("release_tronko.sh", "tronko_release.py", "lineage_taxids.py", "rcrux_primers.py", "settings_id.py", "tronko_build.conf"):
         shutil.copy2(SCRIPTS / name, tronko / "scripts" / name)
     (tronko / "lib").mkdir()
     shutil.copy2(REPO / "lib" / "tronko-db.sh", tronko / "lib" / "tronko-db.sh")

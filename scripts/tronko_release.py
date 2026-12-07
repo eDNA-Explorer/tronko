@@ -58,6 +58,7 @@ from pathlib import Path
 
 import yaml
 from lineage_taxids import TAXDUMP_FILES, TAXONOMY_RANKS, lineage_taxids_name, write_lineage_taxids
+from settings_id import settings_id
 
 SCHEMA_VERSION = "1.0"
 DEFAULT_RCRUX_REPO = "https://github.com/eDNA-Explorer/rcrux-py"
@@ -952,6 +953,28 @@ def publish(
         with DVCFileSystem(str(repo), rev=base).open(f"{marker_path}/tronko/{METADATA_FILENAME}") as handle:
             previous = json.load(handle)
     version = choose_version(repo, marker, version, params["tronko_code_version"], base)
+    # One tronko on one rcrux release with one set of settings builds one model, so it
+    # is released once: a marker's Z counts what it was built from under that tronko.
+    code = params["tronko_code_version"]
+    settings = settings_id([f"{k}={v}" for k, v in params["settings"].items()])
+    built_from = (inputs["rcrux_tag"], settings)
+    run(["git", "fetch", "--tags", "origin"], cwd=repo)
+    for earlier in tronko_versions(known_tags(repo), marker):
+        tag = tronko_tag(marker, earlier)
+        shown = subprocess.run(
+            ["git", "show", f"{tag}:{marker_path}/tronko.dvc"],
+            cwd=repo, capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        meta = (yaml.safe_load(shown.stdout) or {}).get("meta") if shown.returncode == 0 else None
+        if (
+            earlier.startswith(f"v{code}.")
+            and isinstance(meta, dict)
+            and (meta.get("rcrux_tag"), meta.get("settings")) == built_from
+        ):
+            raise ValueError(
+                f"{tag} was already built by tronko {code} from {inputs['rcrux_tag']} with "
+                "these settings; a rebuild would be the same model"
+            )
     metadata = build_metadata(
         marker,
         version,
@@ -998,7 +1021,9 @@ def publish(
         for name in RELEASE_DIRS:
             target = f"{marker_path}/{name}"
             run(["dvc", "add", target], cwd=repo)
-            stamp_pointer(repo / f"{target}.dvc", version, rcrux_tag=inputs["rcrux_tag"])
+            stamp_pointer(
+                repo / f"{target}.dvc", version, rcrux_tag=inputs["rcrux_tag"], settings=settings
+            )
             push_release(repo, target)
             run(["git", "add", f"{target}.dvc"], cwd=repo)
         run(["git", "add", f"{marker_path}/.gitignore"], cwd=repo)

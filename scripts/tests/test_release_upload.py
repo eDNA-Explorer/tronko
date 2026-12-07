@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -339,6 +340,34 @@ def settings(user_data: Path) -> dict[str, str]:
     head = "\n".join(line for line in user_data.read_text().splitlines() if line.split("=")[0] in names.split())
     out = bash(f'{head}\nfor name in {names}; do printf "%s\\n" "${{!name}}"; done').stdout.split("\n")
     return dict(zip(names.split(), out))
+
+
+def test_launch_refuses_a_model_this_tronko_already_built(tmp_path, key_file):
+    """Before any VM: the same tronko code, rcrux release and settings as a tagged release."""
+    shown = subprocess.run(
+        [str(REPO / "scripts" / "release_tronko.sh"), "--print-config"],
+        capture_output=True, text=True, check=True,
+    ).stdout  # fmt: skip
+    identity = subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "settings_id.py")],
+        input=shown, capture_output=True, text=True, check=True,
+    ).stdout.strip()  # fmt: skip
+    gh = r"""case "$*" in
+    *"/contents/VERSION"*) echo 2.0 ;;
+    *"/matching-refs/tags/%s_tronko_v2.0."*) echo refs/tags/%s_tronko_v2.0.0 ;;
+    *"/tronko.dvc?ref=%s_tronko_v2.0.0"*) printf 'meta:\n  rcrux_tag: %s_v1.0.0\n  settings: %s\n' ;;
+    *"/tronko/contents/databases/"*) exit 1 ;;
+    *"/commits/"*) echo 0123456789abcdef0123456789abcdef01234567 ;;
+    *) echo "outs: []" ;;
+esac""" % (MARKER, MARKER, MARKER, MARKER, identity)
+
+    result, user_data = launch(tmp_path, key_file, stubs={"gh": gh})
+    assert f"{MARKER}_tronko_v2.0.0 was already built by tronko 2.0 from {MARKER}_v1.0.0" in result.stderr
+    assert not user_data.exists()  # no VM
+
+    # Another setting is another model.
+    result, user_data = launch(tmp_path, key_file, "--set", "SP_THRESHOLD=0.42", stubs={"gh": gh})
+    assert "was already built" not in result.stderr and user_data.exists()
 
 
 def test_launch_hands_the_vm_a_policy_and_no_key(tmp_path, key_file):

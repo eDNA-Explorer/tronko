@@ -47,10 +47,10 @@ def write_build(build_dir: Path, marker: str = MARKER) -> Path:
     return build_dir
 
 
-def write_params(tmp_path: Path) -> Path:
+def write_params(tmp_path: Path, sp_threshold: str = "0.1") -> Path:
     path = tmp_path / "params.json"
     path.write_text(
-        json.dumps({"sp_threshold": 0.1, "partition_mode": "-y", "tronko_code_version": "1.0"})
+        json.dumps({"tronko_code_version": "1.0", "settings": {"SP_THRESHOLD": sp_threshold}})
     )
     return path
 
@@ -473,6 +473,20 @@ def test_publish_refuses_a_version_already_tagged(tmp_path, rcrux_repo):
     git(checkout, "tag", f"{MARKER}_tronko_v1.0.0")
     with pytest.raises(ValueError, match="already exists"):
         tr.publish(MARKER, build, inputs, log, write_params(tmp_path), "v1.0.0", checkout)
+
+
+def test_publish_refuses_a_model_this_tronko_already_built(tmp_path, rcrux_repo):
+    inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
+    tr.publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
+    git(checkout, "checkout", "-q", "main")
+    git(checkout, "merge", "-q", "--no-ff", "-m", "merge", f"publish/{MARKER}-tronko-v1.0.0")
+    git(checkout, "tag", f"{MARKER}_tronko_v1.0.0")
+    again = (MARKER, build, inputs, log)
+    with pytest.raises(ValueError, match="v1.0.0 was already built by tronko 1.0 from"):
+        tr.publish(*again, write_params(tmp_path), None, checkout, replace=True)
+    # Other settings are another model.
+    meta = tr.publish(*again, write_params(tmp_path, "0.2"), None, checkout, replace=True)
+    assert meta["tronko_version"] == "v1.0.1"
 
 
 def test_tag_changed_tags_a_merged_release_once(tmp_path, rcrux_repo):
