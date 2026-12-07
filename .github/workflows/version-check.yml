@@ -1,0 +1,46 @@
+name: Version check
+
+# A tronko release is named for the tronko code that built it
+# (<marker>_tronko_vX.Y.Z is tronko X.Y; see scripts/tronko_release.py), so two
+# commits with the same VERSION must build the same tree from the same inputs.
+# This fails a PR that changes the build code and leaves VERSION as main has it.
+#
+# The build code is the paths below: what compiles into or drives a build.
+# tronko-assign and the publish tooling (scripts/tronko_release.py) are not.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "tronko-build/**"
+      - "tronko-convert/**"
+      - "ancestralclust/**"
+      - "pasta/**"
+      - "lib/**"
+      - "build-tronko-db.sh"
+      - "Dockerfile.release"
+      - "scripts/release_tronko.sh"
+      - "scripts/tronko_build.conf"
+      - "scripts/tronko_build.d/**"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build code changed, so VERSION must too
+        run: |
+          base="origin/${{ github.base_ref }}"
+          old="$(git show "$base:VERSION" 2>/dev/null || true)" new="$(cat VERSION)"
+          echo "main is tronko ${old:-unversioned}, this PR is tronko $new"
+          [[ "$new" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "::error::VERSION must look like 1.2, got '$new'"; exit 1; }
+          if [ "$old" = "$new" ]; then
+            echo "::error::this PR changes the build code but VERSION is still $old; raise it"
+            exit 1
+          fi

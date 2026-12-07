@@ -49,7 +49,9 @@ def write_build(build_dir: Path, marker: str = MARKER) -> Path:
 
 def write_params(tmp_path: Path) -> Path:
     path = tmp_path / "params.json"
-    path.write_text(json.dumps({"sp_threshold": 0.1, "partition_mode": "-y"}))
+    path.write_text(
+        json.dumps({"sp_threshold": 0.1, "partition_mode": "-y", "tronko_code_version": "1.0"})
+    )
     return path
 
 
@@ -252,7 +254,7 @@ def test_fetch_publish_tag_round_trip_reads_rcrux_and_publishes_to_tronko(tmp_pa
         tr.publish(MARKER, build, work / "inputs.json", log, missing, "v1.0.0", checkout)
 
     meta = tr.publish(MARKER, build, work / "inputs.json", log, params, "v1.0.0", checkout)
-    assert meta["build_params"] == {"sp_threshold": 0.1, "partition_mode": "-y"}
+    assert meta["build_params"] == json.loads(write_params(tmp_path).read_text())
     published = checkout / "databases" / MARKER / "tronko"
     assert json.loads((published / "build_params.json").read_text()) == meta["build_params"]
     assert git(checkout, "rev-parse", "--abbrev-ref", "HEAD") == f"publish/{MARKER}-tronko-v1.0.0"
@@ -314,7 +316,7 @@ def test_publish_refuses_existing_tronko_without_replace(tmp_path, rcrux_repo):
         tr.publish(*args, write_params(tmp_path), None, checkout)
     # With --replace, the next version; main's stamped v1.0.0 counts though untagged.
     meta = tr.publish(*args, write_params(tmp_path), None, checkout, replace=True)
-    assert meta["tronko_version"] == "v1.1.0"
+    assert meta["tronko_version"] == "v1.0.1"  # the same tronko code, its next release
 
 
 def test_publish_branches_from_the_latest_origin_main(tmp_path, rcrux_repo):
@@ -399,17 +401,22 @@ def test_fetch_rejects_unknown_tag(tmp_path, rcrux_repo):
 
 
 @pytest.mark.parametrize(
-    ("existing", "bump", "expected"),
+    ("existing", "code", "expected"),
     [
-        ([], "minor", "v1.0.0"),
-        (["v1.0.0"], "minor", "v1.1.0"),
-        (["v1.0.0", "v1.10.0", "v1.2.0"], "minor", "v1.11.0"),
-        (["v1.2.3"], "patch", "v1.2.4"),
-        (["v1.2.3"], "major", "v2.0.0"),
+        ([], "1.0", "v1.0.0"),  # a new marker starts at the code's version, not v1.0.0
+        ([], "2.3", "v2.3.0"),
+        (["v0.1.0", "v1.0.0", "v1.1.0"], "2.3", "v2.3.0"),  # older code's releases do not count
+        (["v2.3.0"], "2.3", "v2.3.1"),
+        (["v2.3.0", "v2.3.4", "v2.30.7"], "2.3", "v2.3.5"),
     ],
 )
-def test_next_version(existing, bump, expected):
-    assert tr.next_version(existing, bump) == expected
+def test_next_version(existing, code, expected):
+    assert tr.next_version(existing, code) == expected
+
+
+def test_next_version_needs_a_code_version():
+    with pytest.raises(ValueError, match="must look like 1.2"):
+        tr.next_version([], "1.2.0")
 
 
 def test_tronko_versions_match_their_marker_exactly():
@@ -447,11 +454,18 @@ def test_publish_picks_the_version_and_stamps_the_pointer(tmp_path, rcrux_repo):
 def test_publish_bumps_past_existing_tronko_tags(tmp_path, rcrux_repo):
     inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
     git(checkout, "tag", f"{MARKER}_tronko_v1.0.0")
-    git(checkout, "tag", f"{MARKER}_tronko_v1.3.0")
+    git(checkout, "tag", f"{MARKER}_tronko_v1.0.3")
+    git(checkout, "tag", f"{MARKER}_tronko_v0.9.7")  # another code version's releases
     params = write_params(tmp_path)
-    meta = tr.publish(MARKER, build, inputs, log, params, None, checkout, bump="patch")
-    assert meta["tronko_version"] == "v1.3.1"
-    assert meta["tronko_tag"] == f"{MARKER}_tronko_v1.3.1"
+    meta = tr.publish(MARKER, build, inputs, log, params, None, checkout)
+    assert meta["tronko_version"] == "v1.0.4"
+    assert meta["tronko_tag"] == f"{MARKER}_tronko_v1.0.4"
+
+
+def test_publish_refuses_a_version_of_other_code(tmp_path, rcrux_repo):
+    inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
+    with pytest.raises(ValueError, match="not a v1.0"):
+        tr.publish(MARKER, build, inputs, log, write_params(tmp_path), "v2.0.0", checkout)
 
 
 def test_publish_refuses_a_version_already_tagged(tmp_path, rcrux_repo):

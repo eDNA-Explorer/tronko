@@ -18,7 +18,7 @@
 #   launch.sh delete NAME    delete a VM and its disk
 #
 # OPTIONS are scripts/release_tronko.sh's (--set KEY=VALUE, --sp-threshold,
-# --bump, ...) and are checked here before anything is created. The primers
+# --tronko-version, ...) and are checked here before anything is created. The primers
 # (for the assignment check) are read from the rcrux release; the two primer
 # options give them for a release that records none, or replace them. --config,
 # --steps, --work and --tronko-checkout do not apply to a VM.
@@ -198,11 +198,7 @@ while [ $# -gt 0 ]; do
         --rcrux-tag) RCRUX_TAG="$2"; ARGS+=("$1" "$2"); shift 2 ;;
         --forward-primer) FORWARD_PRIMER="$2"; shift 2 ;;
         --reverse-primer) REVERSE_PRIMER="$2"; shift 2 ;;
-        # release_tronko.sh checks these two only when it publishes, after the build.
-        --bump)
-            case "$2" in major | minor | patch) ;; *) die "--bump must be major, minor or patch" ;; esac
-            ARGS+=("$1" "$2"); shift 2
-            ;;
+        # release_tronko.sh checks this only when it publishes, after the build.
         --tronko-version)
             [[ "$2" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--tronko-version must look like v1.0.0"
             TRONKO_VERSION="$2"; ARGS+=("$1" "$2"); shift 2
