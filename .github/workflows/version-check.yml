@@ -10,11 +10,14 @@ name: Version check
 # (scripts/tronko_release.py) are not, except the script that builds the pinned
 # BWA-MEM3 whose index is published. VERSION is listed so that a change to it
 # alone is checked too: it may only go up.
+#
+# A change to those paths that cannot change what a build writes is let through
+# by the PR label no-version-bump, which records that decision on the PR.
 
 on:
   pull_request:
     # edited: a stacked PR retargeted to main is checked without a new push.
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
     branches: [main]
     paths:
       - "tronko-build/**"
@@ -37,6 +40,7 @@ permissions:
 
 jobs:
   check:
+    if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-version-bump') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
