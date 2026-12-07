@@ -256,6 +256,20 @@ fi
 # The commit behind a branch, a tag or a short SHA; the image is tagged with it.
 SHA="$(gh api "repos/eDNA-Explorer/tronko/commits/$REF" --jq .sha 2> /dev/null)" || die "no tronko commit $REF"
 
+# One tronko on one rcrux release with one set of settings builds one model, and publish
+# refuses the second: say so before the build, not after.
+SETTINGS_ID="$("$HERE/../../scripts/release_tronko.sh" "${ARGS[@]}" --print-config | python3 "$HERE/../../scripts/settings_id.py")"
+tronko_file() { gh api "repos/eDNA-Explorer/tronko/contents/$1?ref=$2" -H "Accept: application/vnd.github.raw" 2> /dev/null || true; }
+CODE="$(tronko_file VERSION "$SHA")"
+# These settings are this checkout's; another tronko's may differ, and publish checks them.
+[ "$CODE" = "$(cat "$HERE/../../VERSION")" ] || CODE=
+[ -n "$CODE" ] || echo "this checkout is not the tronko of $REF, so only publish checks for a model already built" >&2
+[ -z "$CODE" ] || for TAG in $(gh api "repos/eDNA-Explorer/tronko/git/matching-refs/tags/${MARKER}_tronko_v$CODE." --jq '.[].ref' 2> /dev/null | sed 's#^refs/tags/##'); do
+    POINTER="$(tronko_file "databases/$MARKER/tronko.dvc" "$TAG")"
+    if grep -q "rcrux_tag: $RCRUX_TAG\$" <<< "$POINTER" && grep -q "settings: $SETTINGS_ID\$" <<< "$POINTER"; then
+        die "$TAG was already built by tronko $CODE from $RCRUX_TAG with these settings; a rebuild would be the same model"
+    fi
+done
 : "${AWS_ACCESS_KEY_ID:?set the Jetstream S3 keys}" "${AWS_SECRET_ACCESS_KEY:?set the Jetstream S3 keys}"
 IMAGE="$REGISTRY/tronko-release:$SHA"
 REGISTRY_TOKEN="$(gcloud auth print-access-token)"  # js2-worker's, to pull the image; lasts an hour
