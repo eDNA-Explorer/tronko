@@ -43,12 +43,11 @@ test_vote_tally: unit/test_vote_tally.c ../vote_tally.h
 test_vote_tally_san: unit/test_vote_tally.c ../vote_tally.h
 	$(CC) $(SANFLAGS) $(WFLAGS) -I.. -o $@ unit/test_vote_tally.c
 
-# sam_parse.c is old code full of warnings, so no warning flags; its leaf map is kept for the
-# process, so the sanitizer run does not look for leaks
-test_sam_parse: unit/test_sam_parse.c $(SRC)/sam_parse.c $(SRC)/sam_parse.h $(SRC)/hashmap.c
+# sam_parse.c is old code full of warnings, so no warning flags
+test_sam_parse: unit/test_sam_parse.c $(SRC)/sam_parse.c $(SRC)/sam_parse.h $(SRC)/hashmap.c $(SRC)/global.h
 	$(CC) $(CFLAGS) -w -I$(SRC) -I$(SRC)/WFA2 -o $@ unit/test_sam_parse.c $(SRC)/sam_parse.c $(SRC)/hashmap.c
 
-test_sam_parse_san: unit/test_sam_parse.c $(SRC)/sam_parse.c $(SRC)/sam_parse.h $(SRC)/hashmap.c
+test_sam_parse_san: unit/test_sam_parse.c $(SRC)/sam_parse.c $(SRC)/sam_parse.h $(SRC)/hashmap.c $(SRC)/global.h
 	$(CC) $(SANFLAGS) -w -I$(SRC) -I$(SRC)/WFA2 -o $@ unit/test_sam_parse.c $(SRC)/sam_parse.c $(SRC)/hashmap.c
 
 # unit/test_nw_fill.c includes alignment.c (its fills are static) and links the other two files
