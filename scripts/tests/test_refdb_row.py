@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from test_release_upload import MARKER, launch
+from test_release_upload import MARKER, STUBS, launch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "refdb_row.py"
 KEY = "refdb-test-key"
@@ -488,7 +488,7 @@ def carried(refdb: StandIn) -> dict:
         "refdb_primer": "CO1_Old_Name",
         "refdb_version": VERSION,
         "refdb_url": refdb.url,
-        "refdb_stage": "staging",
+        "refdb_stage": "prod",
         "gcs_copy": "1",
     }
 
@@ -526,6 +526,96 @@ def test_launch_makes_the_row_and_the_vm_carries_it(tmp_path, key_file, refdb):
     assert refdb.primers["CO1_Old_Name"]["ltsPrimerVersionId"] == "version-1"
 
 
+def test_a_launch_makes_the_row_without_being_asked(tmp_path, key_file, refdb):
+    folder = state(tmp_path, "TRONKO_RELEASE failed\n")
+
+    result, _ = launch(
+        tmp_path, key_file, "--tronko-version", VERSION,
+        stubs={"openstack": OPENSTACK},
+        env={"STATE": str(folder), "REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY},
+        refdb=True,
+    )  # fmt: skip
+
+    assert f"RefDB: CO1_Old_Name {VERSION} is tronko_running" in result.stdout
+    assert json.loads((folder / "properties").read_text())["properties"] == carried(refdb)
+
+
+def test_no_refdb_launches_without_a_row(tmp_path, key_file, refdb):
+    result, user_data = launch(
+        tmp_path, key_file, "--no-refdb", env={"REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY}
+    )
+
+    assert user_data.exists()  # the VM was made
+    assert refdb.writes == [] and "RefDB" not in result.stdout
+
+
+def test_the_row_goes_to_prod_unless_told_otherwise(tmp_path, key_file):
+    """A release is copied to the one drop-off bucket there is, which feeds prod."""
+    result, _ = launch(tmp_path, key_file, "--tronko-version", VERSION, "--dry-run", refdb=True)
+    assert result.returncode == 0, result.stderr
+    assert f"would give {MARKER} {VERSION} its row in RefDB (prod)" in result.stdout
+
+    result, _ = launch(
+        tmp_path, key_file, "--tronko-version", VERSION, "--dry-run", env={"REFDB_STAGE": "staging"}, refdb=True
+    )
+    assert f"would give {MARKER} {VERSION} its row in RefDB (staging)" in result.stdout
+
+
+# gh for a marker with releases: tronko 2.0, two tags under it, and a merged release on
+# main whose tag is still to come.
+RELEASED = r"""case "$*" in
+    *"/contents/VERSION"*) echo 2.0 ;;
+    *"/matching-refs/tags/%(m)s_tronko_v2.0."*)
+        printf 'refs/tags/%(m)s_tronko_v2.0.0\nrefs/tags/%(m)s_tronko_v2.0.9\n' ;;
+    *"/tronko.dvc?ref=main"*) printf 'outs: []\nmeta:\n  tronko_release_version: v2.0.10\n' ;;
+    *"/commits/"*) echo 0123456789abcdef0123456789abcdef01234567 ;;
+    *) echo "outs: []" ;;
+esac""" % {"m": MARKER}
+
+
+def test_the_row_is_named_the_way_publish_would_name_the_release(tmp_path, key_file, refdb):
+    """Without --tronko-version: the marker's next under the tronko of --ref, as a number."""
+    folder = state(tmp_path, "TRONKO_RELEASE failed\n")
+
+    result, user_data = launch(
+        tmp_path, key_file, "--replace",
+        stubs={"openstack": OPENSTACK, "gh": RELEASED},
+        env={"STATE": str(folder), "REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY},
+        refdb=True,
+    )  # fmt: skip
+
+    assert f"this release is {MARKER} v2.0.11" in result.stdout
+    assert refdb.versions[-1]["version"] == "v2.0.11"
+    # Publish is told the same version, so the release cannot come out as another.
+    assert "--tronko-version v2.0.11" in user_data.read_text()
+
+
+def test_a_markers_first_release_under_a_tronko_is_its_patch_zero(tmp_path, key_file, refdb):
+    first = 'case "$*" in *"/contents/VERSION"*) echo 2.0; exit ;; *"/matching-refs/"*) exit ;; esac\n' + STUBS["gh"]
+    folder = state(tmp_path, "TRONKO_RELEASE failed\n")
+
+    result, _ = launch(
+        tmp_path, key_file,
+        stubs={"openstack": OPENSTACK, "gh": first},
+        env={"STATE": str(folder), "REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY},
+        refdb=True,
+    )  # fmt: skip
+
+    assert f"this release is {MARKER} v2.0.0" in result.stdout
+    assert refdb.versions[-1]["version"] == "v2.0.0"
+
+
+def test_a_release_that_cannot_be_named_is_not_launched(tmp_path, key_file, refdb):
+    """The tronko of --ref has no VERSION to read, so the row has no name to go by."""
+    result, user_data = launch(
+        tmp_path, key_file, env={"REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY}, refdb=True
+    )
+
+    assert result.returncode == 1
+    assert "has no VERSION like 1.2" in result.stderr
+    assert refdb.writes == [] and not user_data.exists()
+
+
 def test_no_vm_is_made_when_refdb_refuses_the_row(tmp_path, key_file, refdb):
     refdb.add_version("CO1_Old_Name", VERSION, "Done")
     folder = state(tmp_path, "")
@@ -555,15 +645,14 @@ def test_dry_run_writes_nothing_to_refdb(tmp_path, key_file, refdb):
 @pytest.mark.parametrize(
     ("options", "message"),
     [
-        (["--refdb", "--no-upload", "--tronko-version", VERSION], "--refdb does not go with --no-upload"),
-        (["--refdb"], "--refdb needs --tronko-version"),
+        (["--no-upload", "--tronko-version", VERSION], "--no-upload goes with --no-refdb"),
         (
-            ["--primer-id", "CO1_Old_Name"],
-            "--primer-id and --new-primer go with --refdb",
+            ["--no-refdb", "--primer-id", "CO1_Old_Name"],
+            "--primer-id and --new-primer do not go with --no-refdb",
         ),
-        (["--new-primer"], "--primer-id and --new-primer go with --refdb"),
+        (["--no-refdb", "--new-primer"], "--primer-id and --new-primer do not go with --no-refdb"),
         (
-            ["--refdb", "--tronko-version", VERSION, "--primer-id", "a b"],
+            ["--tronko-version", VERSION, "--primer-id", "a b"],
             "--primer-id is not a primer id",
         ),
     ],
@@ -574,6 +663,7 @@ def test_refdb_options_that_do_not_go_together_are_refused(tmp_path, key_file, r
         key_file,
         *options,
         env={"REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY},
+        refdb=True,
     )
 
     assert result.returncode == 1

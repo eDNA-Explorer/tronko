@@ -327,8 +327,12 @@ def launch(
     command: list[str] | None = None,
     stubs: dict[str, str] | None = None,
     env: dict[str, str] | None = None,
+    refdb: bool | None = None,
 ) -> tuple[subprocess.CompletedProcess, Path]:
-    """Run launch.sh for MARKER with ``options``, or ``command`` (such as wait NAME) in its place."""
+    """Run launch.sh for MARKER with ``options``, or ``command`` (such as wait NAME) in its place.
+
+    ``refdb`` says whether the launch makes its RefDB row; left out, only one given --refdb does.
+    """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     for name, body in {**STUBS, **(stubs or {})}.items():
@@ -338,6 +342,11 @@ def launch(
     captured = tmp_path / "user_data"
     release = ["--marker", MARKER, "--rcrux-tag", f"{MARKER}_v1.0.0", "--forward-primer", "ACGT"]
     release += ["--reverse-primer", "TTGA", *options]
+    # A launch makes a RefDB row by default; a test that is not about the row launches without one.
+    if refdb is None:
+        refdb = "--refdb" in options
+    if not refdb and "--no-refdb" not in options:
+        release.append("--no-refdb")
     # A RefDB the developer's shell points at is not this test's.
     inherited = {k: v for k, v in os.environ.items() if not k.startswith("REFDB_")}
     result = subprocess.run(
