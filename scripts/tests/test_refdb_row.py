@@ -489,6 +489,7 @@ def carried(refdb: StandIn) -> dict:
         "refdb_version": VERSION,
         "refdb_url": refdb.url,
         "refdb_stage": "staging",
+        "gcs_copy": "1",
     }
 
 
@@ -651,6 +652,30 @@ def test_wait_shows_why_a_build_failed_even_without_a_way_into_refdb(tmp_path, k
     assert "the build's last words" in result.stdout + result.stderr
     assert f"{VM} failed and is kept" in result.stderr
     assert refdb.step("CO1_Old_Name") == "tronko_running"
+
+
+def test_wait_says_a_copy_that_was_asked_for_did_not_run(tmp_path, key_file, refdb):
+    """The VM was launched with the copy, and its console has no word of it."""
+    refdb.add_version("CO1_Old_Name", VERSION, "tronko_running")
+    folder = state(tmp_path, console(upload=None), carried(refdb))
+
+    result = wait(tmp_path, key_file, folder)
+
+    assert result.returncode == 1
+    assert "its copy to Google Cloud Storage did not run; it is on the DVC remote only" in result.stderr
+    assert refdb.step("CO1_Old_Name") == "failed_upload"
+    assert deleted(folder)
+
+
+def test_wait_says_a_vm_launched_without_the_copy_was_not_copied(tmp_path, key_file):
+    """--no-upload, or a launcher from before the copy: said, and not an error."""
+    folder = state(tmp_path, console(upload=None), {})
+
+    result = wait(tmp_path, key_file, folder, key="")
+
+    assert result.returncode == 0, result.stderr
+    assert f"not copied to Google Cloud Storage: {VM} was launched without the copy" in result.stdout
+    assert deleted(folder)
 
 
 def test_wait_for_a_vm_without_a_row_asks_refdb_nothing(tmp_path, key_file):

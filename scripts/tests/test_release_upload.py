@@ -288,6 +288,7 @@ STUBS = {
 esac""",
     "openstack": r"""case "$*" in
     "server create "*)
+        echo "$*" > "$CAPTURED.create"
         while [ $# -gt 0 ]; do [ "$1" = --user-data ] && cp "$2" "$CAPTURED"; shift; done ;;
     *"-c status"*) echo SHUTOFF ;;
     "console log show "*) echo "TRONKO_RELEASE failed" ;;
@@ -456,6 +457,8 @@ def test_launch_hands_the_vm_a_policy_and_no_key(tmp_path, key_file):
     assert subprocess.run(["bash", "-n", str(user_data)]).returncode == 0
     assert text.index("upload_release() {") < text.index("TRONKO_RELEASE start")
     assert len(base64.b64encode(text.encode())) < 65535  # OpenStack's limit on user data
+    # "wait" expects a word about the copy from a VM that carries this.
+    assert "--property gcs_copy=1" in Path(f"{user_data}.create").read_text()
 
 
 def test_launch_with_no_upload_hands_the_vm_no_policy(tmp_path, key_file):
@@ -464,6 +467,7 @@ def test_launch_with_no_upload_hands_the_vm_no_policy(tmp_path, key_file):
     values = settings(user_data)
     assert values["MARKER"] == MARKER
     assert [values[name] for name in values if name.startswith("UPLOAD_")] == [""] * 6
+    assert "gcs_copy" not in Path(f"{user_data}.create").read_text()
 
 
 def test_dry_run_names_the_destination_and_not_the_signature(tmp_path, key_file):

@@ -37,7 +37,8 @@
 # which has to outlast the build), and the VM uploads with it. Whoever reads
 # the VM's user data in that time can write any object under that folder. A
 # copy that fails does not fail the release: "wait" says so after it opens the
-# PR.
+# PR. "wait" always says what became of the copy: copied, failed, did not run,
+# or not asked for.
 #
 # --refdb gives the release its row in RefDB before the VM exists, and marks it
 # when the VM is done (scripts/refdb_row.py). It needs the copy above and
@@ -130,19 +131,21 @@ wait_for() {
     openstack server show "$1" > /dev/null  # no such VM stops here; a later lost connection only retries
     echo "waiting for $1 (Ctrl-C is safe; '$0 wait $1' picks it up again)"
     until [ "$(openstack server show "$1" -f value -c status)" = SHUTOFF ]; do sleep 60; done
-    local console result upload primer version url stage tag
+    local console result upload primer version url stage copy tag
     console="$(openstack console log show "$1" | tr -d '\r')"
     result="$(grep -o 'TRONKO_RELEASE .*' <<< "$console" | tail -1 || true)"
     # A VM launched with --refdb carries its RefDB row: the primer, the version and which RefDB.
-    IFS=$'\t' read -r primer version url stage < <(openstack server show "$1" -f json -c properties | jq -r '
-        .properties as $p | ["refdb_primer", "refdb_version", "refdb_url", "refdb_stage"]
+    # One launched with the copy to Google Cloud Storage carries gcs_copy.
+    IFS=$'\t' read -r primer version url stage copy < <(openstack server show "$1" -f json -c properties | jq -r '
+        .properties as $p | ["refdb_primer", "refdb_version", "refdb_url", "refdb_stage", "gcs_copy"]
         | map(. as $k | if ($p | type) == "object" then $p[$k] // "-"
             else (($p // "") | capture($k + "=\u0027(?<v>[^\u0027]*)\u0027") | .v) // "-" end)
         | @tsv') || true
     case "$result" in
         "TRONKO_RELEASE ok "*)
             publish "$console"
-            # A VM launched with --no-upload prints no TRONKO_UPLOAD line.
+            # A VM launched with --no-upload prints no TRONKO_UPLOAD line. So does one whose
+            # boot script had no copy in it, which gcs_copy tells apart.
             upload="$(grep -o 'TRONKO_UPLOAD .*' <<< "$console" | tail -1 || true)"
             # The row is marked before the VM, which carries it, is deleted: if RefDB
             # cannot be reached, "wait" again finds the PR open and marks it.
@@ -159,9 +162,13 @@ wait_for() {
                 esac
             fi
             delete "$1"
+            # Every outcome is said: no word about the copy read as "copied".
             case "$upload" in
-                "") ;;
                 "TRONKO_UPLOAD ok "*) echo "copied to Google Cloud Storage: ${upload#TRONKO_UPLOAD ok }" ;;
+                "")
+                    [ "${copy:--}" = - ] || die "the release is published, but its copy to Google Cloud Storage did not run; it is on the DVC remote only"
+                    echo "not copied to Google Cloud Storage: $1 was launched without the copy; the release is on the DVC remote only"
+                    ;;
                 *) die "the release is published, but its copy to Google Cloud Storage ${upload#TRONKO_UPLOAD }; it is on the DVC remote only" ;;
             esac
             ;;
@@ -328,6 +335,7 @@ NAME="tronko-release-$(echo "$MARKER" | tr 'A-Z_' 'a-z-')-$(date +%m%d%H%M)"
 CREATE=(openstack server create "$NAME" --flavor "$FLAVOR" --image "$VM_IMAGE" --network "$NETWORK"
     --boot-from-volume "$VOLUME" --user-data "$USER_DATA" --wait)
 [ -z "${KEY_NAME:-}" ] || CREATE+=(--key-name "$KEY_NAME")  # only to ssh in from inside Jetstream
+[ "$UPLOAD" = 0 ] || CREATE+=(--property gcs_copy=1)  # "wait" expects the copy's line on the console
 if [ "$DRY_RUN" = 1 ]; then
     echo "would run: ${CREATE[*]}"
     [ "$UPLOAD" = 0 ] || echo "would copy the release to $UPLOAD_URL$UPLOAD_KEY_PREFIX (policy good for $UPLOAD_HOURS h)"
