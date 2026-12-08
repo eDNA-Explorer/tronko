@@ -1570,14 +1570,22 @@ void createNewRoots(int rootCount, Options *opt, int max_nodename, int max_lineT
 		wait_batch(pipeline_pids, 3, "nw_reroot", rootCount);
 		/* nw_reroot writes nothing, and still exits 0, for a tree whose branch lengths are all
 		   zero, which FastTree and VeryFastTree give a partition of identical sequences. Such a
-		   tree has no longest branch to root on: keep it as the tool wrote it. */
+		   tree has no longest branch to root on: keep it as the tool wrote it. Any other tree
+		   nw_reroot wrote nothing for stays empty and stops the build when it is read. */
 		if (opt->tree_tool != TREE_RAXML){
 			for(p = 0; p < 3; p++){
 				char unrooted[BUFFER_SIZE], rerooted[BUFFER_SIZE];
 				struct stat st;
+				FILE *f;
 				tree_unrooted_path(unrooted, opt, rootCount + p);
 				tree_out_path(rerooted, opt, rootCount + p);
-				if (stat(rerooted, &st) == 0 && st.st_size == 0) rename(unrooted, rerooted);
+				if (stat(rerooted, &st) != 0 || st.st_size != 0 || (f = fopen(unrooted, "r")) == NULL) continue;
+				char *newick = readNewickFile(f), *c = strchr(newick, ':');
+				fclose(f);
+				int all_zero = c != NULL;
+				for(; all_zero && c; c = strchr(c + 1, ':')) all_zero = strtod(c + 1, NULL) == 0;
+				free(newick);
+				if (all_zero) rename(unrooted, rerooted);
 			}
 		}
 		free_tool_env(tool_env);
