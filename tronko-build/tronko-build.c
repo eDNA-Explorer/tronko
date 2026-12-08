@@ -1568,6 +1568,18 @@ void createNewRoots(int rootCount, Options *opt, int max_nodename, int max_lineT
 		/* Stage 4: reroot */
 		for(p = 0; p < 3; p++) pipeline_pids[p] = spawn_reroot(rootCount + p, opt, tool_env);
 		wait_batch(pipeline_pids, 3, "nw_reroot", rootCount);
+		/* nw_reroot writes nothing, and still exits 0, for a tree whose branch lengths are all
+		   zero, which FastTree and VeryFastTree give a partition of identical sequences. Such a
+		   tree has no longest branch to root on: keep it as the tool wrote it. */
+		if (opt->tree_tool != TREE_RAXML){
+			for(p = 0; p < 3; p++){
+				char unrooted[BUFFER_SIZE], rerooted[BUFFER_SIZE];
+				struct stat st;
+				tree_unrooted_path(unrooted, opt, rootCount + p);
+				tree_out_path(rerooted, opt, rootCount + p);
+				if (stat(rerooted, &st) == 0 && st.st_size == 0) rename(unrooted, rerooted);
+			}
+		}
 		free_tool_env(tool_env);
 	}
 	/* Sequential loading/parsing/scoring of the 3 partitions */

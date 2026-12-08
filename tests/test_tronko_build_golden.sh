@@ -6,6 +6,8 @@
 #      nw_reroot and FastTree on PATH, or failing FastTree raxmlHPC-PTHREADS, and is skipped
 #      without them. FastTree is preferred: nine RAxML runs of 8 threads each took 1 h 45 min
 #      on a 4-core CI runner.
+#   3. A partition whose sequences are all identical (4 copies in a cluster of 12) must
+#      build: FastTree gives it a tree of zero-length branches, which nw_reroot rejects.
 # Usage: tests/test_tronko_build_golden.sh
 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -59,7 +61,21 @@ if [ -n "$tool" ]; then
     fi
     rm -rf "$out"
 else
-    echo "  SKIP: needs famsa and FastTree, or famsa, raxmlHPC-PTHREADS and nw_reroot, on PATH"
+    echo "  SKIP: needs famsa, nw_reroot and FastTree or raxmlHPC-PTHREADS on PATH"
+fi
+
+echo "--- partition of identical sequences (3 trees) ---"
+if [ "$tool" = "-a" ]; then
+    out=$(mktemp -d)
+    "$TRONKO_BUILD" -y -e "$PROJECT_DIR/tests/data/identical_partition" -n 1 -d "$out/db" -v -f 5 -a > "$out/log" 2>&1; rc=$?
+    if [ "$rc" -eq 0 ] && [ "$(head -1 "$out/db/reference_tree.txt")" = 3 ]; then
+        echo "  PASS"; PASS=$((PASS + 1))
+    else
+        echo "  FAIL (exit $rc)"; tail -5 "$out/log"; FAIL=$((FAIL + 1))
+    fi
+    rm -rf "$out"
+else
+    echo "  SKIP: needs famsa, nw_reroot and FastTree on PATH"
 fi
 
 echo "=== $PASS passed, $FAIL failed ==="
