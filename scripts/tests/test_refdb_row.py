@@ -605,6 +605,22 @@ def test_a_markers_first_release_under_a_tronko_is_its_patch_zero(tmp_path, key_
     assert refdb.versions[-1]["version"] == "v2.0.0"
 
 
+def test_a_release_is_not_named_when_its_tags_cannot_be_read(tmp_path, key_file, refdb):
+    """Without the tags the next version is a guess, and could be one that exists."""
+    unread = 'case "$*" in *"/contents/VERSION"*) echo 2.0; exit ;; *"/matching-refs/"*) exit 1 ;; esac\n' + STUBS["gh"]
+
+    result, user_data = launch(
+        tmp_path, key_file,
+        stubs={"gh": unread},
+        env={"REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY},
+        refdb=True,
+    )  # fmt: skip
+
+    assert result.returncode == 1
+    assert "could not read" in result.stderr and "--tronko-version" in result.stderr
+    assert refdb.writes == [] and not user_data.exists()
+
+
 def test_a_release_that_cannot_be_named_is_not_launched(tmp_path, key_file, refdb):
     """The tronko of --ref has no VERSION to read, so the row has no name to go by."""
     result, user_data = launch(

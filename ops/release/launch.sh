@@ -308,12 +308,15 @@ CODE="$(tronko_file VERSION "$SHA")"
 if [ "$REFDB" = 1 ] && [ -z "$TRONKO_VERSION" ]; then
     [[ "$CODE" =~ ^[0-9]+\.[0-9]+$ ]] \
         || die "tronko $REF has no VERSION like 1.2 to name the release for; give --tronko-version, or --no-refdb"
+    # No tags is an empty answer, so a failure here is GitHub out of reach: no guessing.
+    TAGS="$(gh api --paginate "repos/eDNA-Explorer/tronko/git/matching-refs/tags/${MARKER}_tronko_v$CODE." --jq '.[].ref' 2> /dev/null)" \
+        || die "could not read $MARKER's release tags from GitHub to name the release; give --tronko-version, or --no-refdb"
     LAST=-1 PATCH="^v${CODE//./\\.}\\.([0-9]+)\$"
     while read -r NAME; do
         NAME="${NAME#"refs/tags/${MARKER}_tronko_"}"
         if [[ "$NAME" =~ $PATCH ]] && [ "$((10#${BASH_REMATCH[1]}))" -gt "$LAST" ]; then LAST="$((10#${BASH_REMATCH[1]}))"; fi
     done < <(
-        gh api "repos/eDNA-Explorer/tronko/git/matching-refs/tags/${MARKER}_tronko_v$CODE." --jq '.[].ref' 2> /dev/null || true
+        echo "$TAGS"
         tronko_file "databases/$MARKER/tronko.dvc" main | sed -n 's/^ *tronko_release_version: *//p'
     )
     TRONKO_VERSION="v$CODE.$((LAST + 1))"
