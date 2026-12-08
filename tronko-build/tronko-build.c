@@ -1190,6 +1190,11 @@ static void tree_out_path(char *dst, const Options *opt, int which){
 		snprintf(dst, BUFFER_SIZE, "%s/RAxML_bestTree.%spartition%d.reroot", opt->partitions_directory, opt->prefix, which);
 }
 
+/* The tree as the tree tool wrote it, before nw_reroot. */
+static void tree_unrooted_path(char *dst, const Options *opt, int which){
+	snprintf(dst, BUFFER_SIZE, "%s/RAxML_bestTree.%spartition%d", opt->partitions_directory, opt->prefix, which);
+}
+
 static long count_fasta_records(const char *path, long stop_at);
 
 /* One thread for a partition of fewer than --one-thread-below sequences (most of them),
@@ -1292,7 +1297,7 @@ static pid_t spawn_tree(int which, const Options *opt, int tree_t, char *const e
 	}
 
 	partition_path(in, opt, "_MSA.fasta", which);
-	tree_out_path(out, opt, which);
+	tree_unrooted_path(out, opt, which);
 	char **single_env;
 	tree_t = partition_threads(in, opt, tree_t, &envp, &single_env);
 	snprintf(tstr, sizeof(tstr), "%d", tree_t > 0 ? tree_t : 1);
@@ -1328,13 +1333,10 @@ static pid_t spawn_tree(int which, const Options *opt, int tree_t, char *const e
 	return pid;
 }
 
-/* Stage 4: reroot (RAxML only). */
+/* Stage 4: reroot on the longest branch, whichever tool built the tree. */
 static pid_t spawn_reroot(int which, const Options *opt, char *const envp[]){
 	char in[BUFFER_SIZE], out[BUFFER_SIZE];
-	if (opt->prefix[0] == '\0')
-		snprintf(in, BUFFER_SIZE, "%s/RAxML_bestTree.partition%d", opt->partitions_directory, which);
-	else
-		snprintf(in, BUFFER_SIZE, "%s/RAxML_bestTree.%spartition%d", opt->partitions_directory, opt->prefix, which);
+	tree_unrooted_path(in, opt, which);
 	tree_out_path(out, opt, which);
 	char *argv[] = {"nw_reroot", in, NULL};
 	return spawn_tool("nw_reroot", argv, envp, out, O_WRONLY | O_CREAT | O_TRUNC);
@@ -1563,11 +1565,9 @@ void createNewRoots(int rootCount, Options *opt, int max_nodename, int max_lineT
 		/* Stage 3: build all 3 trees */
 		for(p = 0; p < 3; p++) pipeline_pids[p] = spawn_tree(rootCount + p, opt, tool_t, tool_env);
 		wait_batch(pipeline_pids, 3, opt->tree_tool == TREE_RAXML ? "raxmlHPC-PTHREADS" : opt->tree_tool == TREE_VERYFASTTREE ? "VeryFastTree" : "FastTree", rootCount);
-		/* Stage 4: reroot (RAxML only) */
-		if (opt->tree_tool == TREE_RAXML){
-			for(p = 0; p < 3; p++) pipeline_pids[p] = spawn_reroot(rootCount + p, opt, tool_env);
-			wait_batch(pipeline_pids, 3, "nw_reroot", rootCount);
-		}
+		/* Stage 4: reroot */
+		for(p = 0; p < 3; p++) pipeline_pids[p] = spawn_reroot(rootCount + p, opt, tool_env);
+		wait_batch(pipeline_pids, 3, "nw_reroot", rootCount);
 		free_tool_env(tool_env);
 	}
 	/* Sequential loading/parsing/scoring of the 3 partitions */
