@@ -1,9 +1,10 @@
 outs:
-- md5: a85e454e76ca6bc9a894e288a3870e82.dir
-  size: 395569924
+- md5: d2d200aae0cfb7e3075cddeeb1930f95.dir
+  size: 392406085
   nfiles: 15
   hash: md5
   path: tronko
 meta:
-  tronko_release_version: v1.0.0
-  rcrux_tag: MarVer3_v2.0.0
+  tronko_release_version: v2.0.0
+  rcrux_tag: MarVer3_v5.0.0
+  settings: sha256:0d08214a027a
