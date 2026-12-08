@@ -3,3 +3,5 @@ test_vote_tally_san
 test_nw_fill
 test_nw_fill_san
 tronko-assign-nw-shadow
+test_sam_parse
+test_sam_parse_san

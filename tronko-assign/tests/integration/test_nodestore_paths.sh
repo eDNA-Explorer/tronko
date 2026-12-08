@@ -121,8 +121,7 @@ fi
 
 # Reads without candidates at block ends and starts. Phase C of a block must use each read's own
 # saved candidates: a read with none prints "unassigned" and clears no votes. Twelve pairs of 150 Ns
-# are inserted at 0, 1, 6, 7, 8, 63, 64, 65, 127, 128, 1000 and 1999 (one of them still gets a hit
-# whose alignment is empty, which takes getscore_Arr's positions[0] == -1 exit). No golden exists
+# are inserted at 0, 1, 6, 7, 8, 63, 64, 65, 127, 128, 1000 and 1999. No golden exists
 # for these inputs, so the node-store path is compared with the legacy loop of the same binary.
 NS=$(printf 'N%.0s' $(seq 150))
 for f in paired_2000_1 paired_2000_2; do

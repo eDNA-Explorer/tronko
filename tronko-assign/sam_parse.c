@@ -111,6 +111,17 @@ void sam_parse_batch(const sam_parse_ctx_t *ctx, int n_seqs, char **sam)
 						whichMat=1;
 					}
 				}
+				// a pair the aligner left unaligned (RNAME *): no candidates; its first record moves on to the next pair
+				if (ctx->paired==1 && strcmp(read1,"*")==0){
+					if (whichMat==0){
+						ctx->results[j].concordant_matches_roots[0]=-1;
+						ctx->results[j].concordant_matches_nodes[0]=-1;
+						ctx->results[j].discordant_matches_roots[0]=-1;
+						ctx->results[j].discordant_matches_nodes[0]=-1;
+						j++;
+					}
+					continue;
+				}
 				if ( j > 0 && whichMat==1 ){
 					for(k=0; k<MAX_NUM_BWA_MATCHES; k++){
 						//if ( ctx->results[j-1].concordant_matches[k] == -1 ){

@@ -23,13 +23,15 @@ NW_DATA = data/nw_fixture_alignments.txt.gz
 NW_RANDOM = 200000
 NW_RANDOM_SAN = 20000
 
-test: test_vote_tally test_nw_fill
+test: test_vote_tally test_nw_fill test_sam_parse
 	./test_vote_tally
+	./test_sam_parse
 	./test_nw_fill $(NW_DATA) $(NW_RANDOM)
 	$(MAKE) -C .. test
 
-test-san: test_vote_tally_san test_nw_fill_san
+test-san: test_vote_tally_san test_nw_fill_san test_sam_parse_san
 	ASAN_OPTIONS=detect_leaks=1 ./test_vote_tally_san
+	./test_sam_parse_san
 	ASAN_OPTIONS=detect_leaks=1 ./test_nw_fill_san $(NW_DATA) $(NW_RANDOM_SAN)
 
 test-shadow: tronko-assign-nw-shadow
@@ -40,6 +42,13 @@ test_vote_tally: unit/test_vote_tally.c ../vote_tally.h
 
 test_vote_tally_san: unit/test_vote_tally.c ../vote_tally.h
 	$(CC) $(SANFLAGS) $(WFLAGS) -I.. -o $@ unit/test_vote_tally.c
+
+# sam_parse.c is old code full of warnings, so no warning flags
+test_sam_parse: unit/test_sam_parse.c $(SRC)/sam_parse.c $(SRC)/sam_parse.h $(SRC)/hashmap.c $(SRC)/global.h
+	$(CC) $(CFLAGS) -w -I$(SRC) -I$(SRC)/WFA2 -o $@ unit/test_sam_parse.c $(SRC)/sam_parse.c $(SRC)/hashmap.c
+
+test_sam_parse_san: unit/test_sam_parse.c $(SRC)/sam_parse.c $(SRC)/sam_parse.h $(SRC)/hashmap.c $(SRC)/global.h
+	$(CC) $(SANFLAGS) -w -I$(SRC) -I$(SRC)/WFA2 -o $@ unit/test_sam_parse.c $(SRC)/sam_parse.c $(SRC)/hashmap.c
 
 # unit/test_nw_fill.c includes alignment.c (its fills are static) and links the other two files
 test_nw_fill: unit/test_nw_fill.c $(NW_DEPS)
@@ -59,6 +68,6 @@ tronko-assign-nw-shadow: $(NW_DEPS)
 
 clean:
 	$(RM) test_vote_tally test_vote_tally_san unit/test_nodestore
-	$(RM) test_nw_fill test_nw_fill_san tronko-assign-nw-shadow
+	$(RM) test_nw_fill test_nw_fill_san tronko-assign-nw-shadow test_sam_parse test_sam_parse_san
 
 .PHONY: test test-san test-shadow clean
