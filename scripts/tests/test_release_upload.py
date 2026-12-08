@@ -9,11 +9,13 @@ that keeps what a bucket would. The uploaded tree is compared with what
 
 import base64
 import datetime
+import functools
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -293,6 +295,30 @@ esac""",
 }
 
 
+# launch.sh asks GitHub for main's ops/release and scripts before it launches. Every
+# gh stand-in answers with MAIN_OPS_RELEASE and MAIN_SCRIPTS, which launch() sets to
+# this checkout's own, so a test's checkout is "main's" unless the test says otherwise.
+MAINS_LAUNCHER = r"""case "$*" in
+    *"/git/trees/main:ops/release"*) echo "$MAIN_OPS_RELEASE"; exit ;;
+    *"/git/trees/main:scripts"*) echo "$MAIN_SCRIPTS"; exit ;;
+esac
+"""
+
+
+@functools.cache
+def checkout_tree(folder: str) -> str:
+    """The git tree of a folder of this checkout, with its files as they are now."""
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        for args in (["read-tree", "HEAD"], ["add", "-u", "--", folder]):
+            subprocess.run(["git", "-C", str(REPO), *args], env=env, check=True)
+        written = subprocess.run(
+            ["git", "-C", str(REPO), "write-tree", f"--prefix={folder}/"],
+            env=env, check=True, capture_output=True, text=True,
+        )  # fmt: skip
+    return written.stdout.strip()
+
+
 def launch(
     tmp_path: Path,
     key_file: Path,
@@ -305,6 +331,7 @@ def launch(
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     for name, body in {**STUBS, **(stubs or {})}.items():
+        body = MAINS_LAUNCHER + body if name == "gh" else body
         (bin_dir / name).write_text(f"#!/bin/bash\n{body}\n")
         (bin_dir / name).chmod(0o755)
     captured = tmp_path / "user_data"
@@ -326,6 +353,8 @@ def launch(
             "GIT_CONFIG_VALUE_0": "Test",
             "GIT_CONFIG_KEY_1": "user.email",
             "GIT_CONFIG_VALUE_1": "test@example.org",
+            "MAIN_OPS_RELEASE": checkout_tree("ops/release"),
+            "MAIN_SCRIPTS": checkout_tree("scripts"),
             **(env or {}),
         },
         capture_output=True,
@@ -378,6 +407,36 @@ esac""" % (MARKER, MARKER, MARKER, MARKER, identity)
     other = gh.replace("echo 2.0 ;;", "echo 2.1 ;;").replace("_tronko_v2.0.", "_tronko_v2.1.")
     result, user_data = launch(tmp_path, key_file, stubs={"gh": other})
     assert "only publish checks" in result.stderr and user_data.exists()
+
+
+@pytest.mark.parametrize("folder", ["MAIN_OPS_RELEASE", "MAIN_SCRIPTS"])
+def test_launch_refuses_a_checkout_whose_launcher_is_not_mains(tmp_path, key_file, folder):
+    """The VM gets this checkout's boot script and copy, whatever image it pulls."""
+    result, user_data = launch(tmp_path, key_file, env={folder: "0" * 40})
+
+    assert result.returncode == 1
+    assert "is not main's" in result.stderr and "pull main" in result.stderr
+    assert not user_data.exists()  # no VM
+
+    # A dry run says so too: it is run to see what a launch would do.
+    result, _ = launch(tmp_path, key_file, "--dry-run", env={folder: "0" * 40})
+    assert result.returncode == 1 and "is not main's" in result.stderr
+
+
+def test_launch_refuses_when_mains_launcher_cannot_be_read(tmp_path, key_file):
+    gh = 'case "$*" in *"/git/trees/"*) exit 1 ;; esac\n' + STUBS["gh"]
+
+    result, user_data = launch(tmp_path, key_file, stubs={"gh": gh}, env={"MAIN_SCRIPTS": "", "MAIN_OPS_RELEASE": ""})
+
+    assert result.returncode == 1
+    assert not user_data.exists()
+
+
+def test_any_checkout_launches_with_the_launcher_as_it_is(tmp_path, key_file):
+    result, user_data = launch(tmp_path, key_file, "--any-checkout", env={"MAIN_OPS_RELEASE": "0" * 40})
+
+    assert "is not main's" not in result.stderr
+    assert user_data.exists()
 
 
 def test_launch_hands_the_vm_a_policy_and_no_key(tmp_path, key_file):

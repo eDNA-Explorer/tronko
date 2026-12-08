@@ -10,7 +10,7 @@
 # release. Closing the laptop is fine: "launch.sh wait NAME" picks the VM up again.
 #
 #   launch.sh [--ref main] [--flavor m3.2xl] [--volume GB] [--dry-run] [--no-upload]
-#             [--refdb [--primer-id ID] [--new-primer]]
+#             [--any-checkout] [--refdb [--primer-id ID] [--new-primer]]
 #             [--forward-primer SEQ --reverse-primer SEQ] OPTIONS
 #   launch.sh list           the release VMs and their states
 #   launch.sh logs NAME      a VM's console: the build's output so far
@@ -22,6 +22,12 @@
 # (for the assignment check) are read from the rcrux release; the two primer
 # options give them for a release that records none, or replace them. --config,
 # --steps, --work and --tronko-checkout do not apply to a VM.
+#
+# The VM runs the image of --ref, but its boot script, the copy to Google Cloud
+# Storage and the RefDB row are this checkout's ops/release and scripts. So the
+# launcher refuses to start unless those two folders are main's: a checkout that
+# was not pulled launches a build with no copy and no word about it.
+# --any-checkout launches with the checkout as it is, to try a change to it.
 #
 # The release's tronko/ folder is also copied to Google Cloud Storage, as the
 # DVC objects it is on the DVC remote (files/md5/...), under UPLOAD_TO (default
@@ -183,13 +189,14 @@ case "$1" in
     delete) delete "${2:?NAME}"; exit ;;
 esac
 
-REF=main DRY_RUN=0 UPLOAD=1 REFDB=0 PRIMER_ID="" NEW_PRIMER=0 TRONKO_VERSION="" MARKER="" RCRUX_TAG="" FORWARD_PRIMER="" REVERSE_PRIMER="" ARGS=()
+REF=main DRY_RUN=0 ANY_CHECKOUT=0 UPLOAD=1 REFDB=0 PRIMER_ID="" NEW_PRIMER=0 TRONKO_VERSION="" MARKER="" RCRUX_TAG="" FORWARD_PRIMER="" REVERSE_PRIMER="" ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --ref) REF="$2"; shift 2 ;;
         --flavor) FLAVOR="$2"; shift 2 ;;
         --volume) VOLUME="$2"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
+        --any-checkout) ANY_CHECKOUT=1; shift ;;
         --no-upload) UPLOAD=0; shift ;;
         --refdb) REFDB=1; shift ;;
         --primer-id) PRIMER_ID="$2"; shift 2 ;;
@@ -229,6 +236,26 @@ elif [ -n "$PRIMER_ID" ] || [ "$NEW_PRIMER" = 1 ]; then
     die "--primer-id and --new-primer go with --refdb"
 fi
 "$HERE/../../scripts/release_tronko.sh" "${ARGS[@]}" --print-config > /dev/null
+# The image is --ref's, but the boot script, the copy and the RefDB row are this
+# checkout's files. An older checkout launches today's image without them, silently.
+checkout_tree() {
+    local repo="$HERE/../.." index
+    index="$(mktemp -u)"
+    GIT_INDEX_FILE="$index" git -C "$repo" read-tree HEAD
+    GIT_INDEX_FILE="$index" git -C "$repo" add -u -- "$1"  # the files as they are, not as committed
+    GIT_INDEX_FILE="$index" git -C "$repo" write-tree --prefix="$1/"
+    rm -f "$index"
+}
+if [ "$ANY_CHECKOUT" = 0 ]; then
+    for folder in ops/release scripts; do
+        ours="$(checkout_tree "$folder" 2> /dev/null)" \
+            || die "could not read this checkout's $folder with git; --any-checkout launches without the check"
+        mains="$(gh api "repos/eDNA-Explorer/tronko/git/trees/main:$folder" --jq .sha 2> /dev/null)" \
+            || die "could not read main's $folder from GitHub; --any-checkout launches without the check"
+        [ "$ours" = "$mains" ] || die "this checkout's $folder is not main's (not pulled, or changed here), and the VM" \
+            "would get this one; pull main, or pass --any-checkout to launch with it as it is"
+    done
+fi
 # Publish refuses a marker main already has without --replace; say so before the build, not after.
 case " ${ARGS[*]} " in
     *" --replace "*) ;;
