@@ -10,7 +10,7 @@
 # release. Closing the laptop is fine: "launch.sh wait NAME" picks the VM up again.
 #
 #   launch.sh [--ref main] [--flavor m3.2xl] [--volume GB] [--dry-run] [--no-upload]
-#             [--refdb [--primer-id ID] [--new-primer]]
+#             [--any-checkout] [--no-refdb] [--primer-id ID] [--new-primer]
 #             [--forward-primer SEQ --reverse-primer SEQ] OPTIONS
 #   launch.sh list           the release VMs and their states
 #   launch.sh logs NAME      a VM's console: the build's output so far
@@ -23,6 +23,12 @@
 # options give them for a release that records none, or replace them. --config,
 # --steps, --work and --tronko-checkout do not apply to a VM.
 #
+# The VM runs the image of --ref, but its boot script, the copy to Google Cloud
+# Storage and the RefDB row are this checkout's ops/release and scripts. So the
+# launcher refuses to start unless those two folders are main's: a checkout that
+# was not pulled launches a build with no copy and no word about it.
+# --any-checkout launches with the checkout as it is, to try a change to it.
+#
 # The release's tronko/ folder is also copied to Google Cloud Storage, as the
 # DVC objects it is on the DVC remote (files/md5/...), under UPLOAD_TO (default
 # gs://edna-explorer-ref-dbs/tronko-databases); --no-upload leaves that out.
@@ -31,12 +37,19 @@
 # which has to outlast the build), and the VM uploads with it. Whoever reads
 # the VM's user data in that time can write any object under that folder. A
 # copy that fails does not fail the release: "wait" says so after it opens the
-# PR.
+# PR. "wait" always says what became of the copy: copied, failed, did not run,
+# or not asked for.
 #
-# --refdb gives the release its row in RefDB before the VM exists, and marks it
-# when the VM is done (scripts/refdb_row.py). It needs the copy above and
-# --tronko-version: the row is a PrimerVersion, named by its version, with step
-# "tronko_running". The Primer is --primer-id, or the one whose rcruxMarker or
+# The release gets its row in RefDB before the VM exists, and "wait" marks it
+# when the VM is done (scripts/refdb_row.py). The row is what the admin offers
+# a release from and what the primer-ready sensor promotes, so a release
+# without one is on the DVC remote and nowhere QC looks. --no-refdb launches
+# without it, for a build that is not for QC; a row needs the copy above, so
+# --no-upload goes with --no-refdb. The row is a PrimerVersion, named by the
+# release's version, with step "tronko_running". The version is
+# --tronko-version, or the one publish would choose: the marker's next under
+# the tronko of --ref, after its tags and the version main's pointer carries.
+# The Primer is --primer-id, or the one whose rcruxMarker or
 # id is the marker; --new-primer creates it when RefDB has none. "wait" sets the
 # step to "tronko_published" once the PR is open and the copy to Google Cloud
 # Storage has succeeded; otherwise to "failed_tronko" or "failed_upload". It
@@ -47,7 +60,8 @@
 # assigns with, unless the default holds a release tag. The VM holds no RefDB
 # key. The API is
 # REFDB_API_URL and REFDB_API_KEY, or the refdb-api-url/key secrets of
-# REFDB_STAGE (staging unless it is set to prod).
+# REFDB_STAGE (prod unless it is set to staging: a release is copied to the one
+# drop-off bucket there is, which feeds prod).
 #
 # Needs gcloud, openstack, gh, git, jq, openssl and python3; the js2-worker service account key at
 # ~/.rcrux/gcs-key.json (it reads the Jetstream credentials); and
@@ -124,19 +138,21 @@ wait_for() {
     openstack server show "$1" > /dev/null  # no such VM stops here; a later lost connection only retries
     echo "waiting for $1 (Ctrl-C is safe; '$0 wait $1' picks it up again)"
     until [ "$(openstack server show "$1" -f value -c status)" = SHUTOFF ]; do sleep 60; done
-    local console result upload primer version url stage tag
+    local console result upload primer version url stage copy tag
     console="$(openstack console log show "$1" | tr -d '\r')"
     result="$(grep -o 'TRONKO_RELEASE .*' <<< "$console" | tail -1 || true)"
-    # A VM launched with --refdb carries its RefDB row: the primer, the version and which RefDB.
-    IFS=$'\t' read -r primer version url stage < <(openstack server show "$1" -f json -c properties | jq -r '
-        .properties as $p | ["refdb_primer", "refdb_version", "refdb_url", "refdb_stage"]
+    # A VM launched with a RefDB row carries it: the primer, the version and which RefDB.
+    # One launched with the copy to Google Cloud Storage carries gcs_copy.
+    IFS=$'\t' read -r primer version url stage copy < <(openstack server show "$1" -f json -c properties | jq -r '
+        .properties as $p | ["refdb_primer", "refdb_version", "refdb_url", "refdb_stage", "gcs_copy"]
         | map(. as $k | if ($p | type) == "object" then $p[$k] // "-"
             else (($p // "") | capture($k + "=\u0027(?<v>[^\u0027]*)\u0027") | .v) // "-" end)
         | @tsv') || true
     case "$result" in
         "TRONKO_RELEASE ok "*)
             publish "$console"
-            # A VM launched with --no-upload prints no TRONKO_UPLOAD line.
+            # A VM launched with --no-upload prints no TRONKO_UPLOAD line. So does one whose
+            # boot script had no copy in it, which gcs_copy tells apart.
             upload="$(grep -o 'TRONKO_UPLOAD .*' <<< "$console" | tail -1 || true)"
             # The row is marked before the VM, which carries it, is deleted: if RefDB
             # cannot be reached, "wait" again finds the PR open and marks it.
@@ -153,9 +169,13 @@ wait_for() {
                 esac
             fi
             delete "$1"
+            # Every outcome is said: no word about the copy read as "copied".
             case "$upload" in
-                "") ;;
                 "TRONKO_UPLOAD ok "*) echo "copied to Google Cloud Storage: ${upload#TRONKO_UPLOAD ok }" ;;
+                "")
+                    [ "${copy:--}" = - ] || die "the release is published, but its copy to Google Cloud Storage did not run; it is on the DVC remote only"
+                    echo "not copied to Google Cloud Storage: $1 was launched without the copy; the release is on the DVC remote only"
+                    ;;
                 *) die "the release is published, but its copy to Google Cloud Storage ${upload#TRONKO_UPLOAD }; it is on the DVC remote only" ;;
             esac
             ;;
@@ -183,15 +203,17 @@ case "$1" in
     delete) delete "${2:?NAME}"; exit ;;
 esac
 
-REF=main DRY_RUN=0 UPLOAD=1 REFDB=0 PRIMER_ID="" NEW_PRIMER=0 TRONKO_VERSION="" MARKER="" RCRUX_TAG="" FORWARD_PRIMER="" REVERSE_PRIMER="" ARGS=()
+REF=main DRY_RUN=0 ANY_CHECKOUT=0 UPLOAD=1 REFDB=1 PRIMER_ID="" NEW_PRIMER=0 TRONKO_VERSION="" MARKER="" RCRUX_TAG="" FORWARD_PRIMER="" REVERSE_PRIMER="" ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --ref) REF="$2"; shift 2 ;;
         --flavor) FLAVOR="$2"; shift 2 ;;
         --volume) VOLUME="$2"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
+        --any-checkout) ANY_CHECKOUT=1; shift ;;
         --no-upload) UPLOAD=0; shift ;;
-        --refdb) REFDB=1; shift ;;
+        --refdb) REFDB=1; shift ;;  # the default; kept for commands written before it was
+        --no-refdb) REFDB=0; shift ;;
         --primer-id) PRIMER_ID="$2"; shift 2 ;;
         --new-primer) NEW_PRIMER=1; shift ;;
         --marker) MARKER="$2"; ARGS+=("$1" "$2"); shift 2 ;;
@@ -222,13 +244,32 @@ if [ "$UPLOAD" = 1 ]; then
     [[ "$UPLOAD_HOURS" =~ ^[1-9][0-9]*$ ]] || die "UPLOAD_HOURS must be a whole number of hours, not $UPLOAD_HOURS"
 fi
 if [ "$REFDB" = 1 ]; then
-    [ "$UPLOAD" = 1 ] || die "--refdb does not go with --no-upload: a version becomes Done only once its files are on Google Cloud Storage"
-    [ -n "$TRONKO_VERSION" ] || die "--refdb needs --tronko-version: the row is named by its version before the build"
+    [ "$UPLOAD" = 1 ] || die "--no-upload goes with --no-refdb: a release with a row in RefDB becomes Done only once its files are on Google Cloud Storage"
     [[ -z "$PRIMER_ID" || "$PRIMER_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "--primer-id is not a primer id: $PRIMER_ID"
 elif [ -n "$PRIMER_ID" ] || [ "$NEW_PRIMER" = 1 ]; then
-    die "--primer-id and --new-primer go with --refdb"
+    die "--primer-id and --new-primer do not go with --no-refdb"
 fi
 "$HERE/../../scripts/release_tronko.sh" "${ARGS[@]}" --print-config > /dev/null
+# The image is --ref's, but the boot script, the copy and the RefDB row are this
+# checkout's files. An older checkout launches today's image without them, silently.
+checkout_tree() {
+    local repo="$HERE/../.." index
+    index="$(mktemp -u)"
+    GIT_INDEX_FILE="$index" git -C "$repo" read-tree HEAD
+    GIT_INDEX_FILE="$index" git -C "$repo" add -u -- "$1"  # the files as they are, not as committed
+    GIT_INDEX_FILE="$index" git -C "$repo" write-tree --prefix="$1/"
+    rm -f "$index"
+}
+if [ "$ANY_CHECKOUT" = 0 ]; then
+    for folder in ops/release scripts; do
+        ours="$(checkout_tree "$folder" 2> /dev/null)" \
+            || die "could not read this checkout's $folder with git; --any-checkout launches without the check"
+        mains="$(gh api "repos/eDNA-Explorer/tronko/git/trees/main:$folder" --jq .sha 2> /dev/null)" \
+            || die "could not read main's $folder from GitHub; --any-checkout launches without the check"
+        [ "$ours" = "$mains" ] || die "this checkout's $folder is not main's (not pulled, or changed here), and the VM" \
+            "would get this one; pull main, or pass --any-checkout to launch with it as it is"
+    done
+fi
 # Publish refuses a marker main already has without --replace; say so before the build, not after.
 case " ${ARGS[*]} " in
     *" --replace "*) ;;
@@ -261,6 +302,27 @@ SHA="$(gh api "repos/eDNA-Explorer/tronko/commits/$REF" --jq .sha 2> /dev/null)"
 SETTINGS_ID="$("$HERE/../../scripts/release_tronko.sh" "${ARGS[@]}" --print-config | python3 "$HERE/../../scripts/settings_id.py")"
 tronko_file() { gh api "repos/eDNA-Explorer/tronko/contents/$1?ref=$2" -H "Accept: application/vnd.github.raw" 2> /dev/null || true; }
 CODE="$(tronko_file VERSION "$SHA")"
+# The row is named before the build, so the version is chosen here, the way publish
+# chooses it: the marker's next under tronko $CODE, after its tags and the version
+# main's pointer carries (merged, tag pending). Publish gets it as --tronko-version.
+if [ "$REFDB" = 1 ] && [ -z "$TRONKO_VERSION" ]; then
+    [[ "$CODE" =~ ^[0-9]+\.[0-9]+$ ]] \
+        || die "tronko $REF has no VERSION like 1.2 to name the release for; give --tronko-version, or --no-refdb"
+    # No tags is an empty answer, so a failure here is GitHub out of reach: no guessing.
+    TAGS="$(gh api --paginate "repos/eDNA-Explorer/tronko/git/matching-refs/tags/${MARKER}_tronko_v$CODE." --jq '.[].ref' 2> /dev/null)" \
+        || die "could not read $MARKER's release tags from GitHub to name the release; give --tronko-version, or --no-refdb"
+    LAST=-1 PATCH="^v${CODE//./\\.}\\.([0-9]+)\$"
+    while read -r NAME; do
+        NAME="${NAME#"refs/tags/${MARKER}_tronko_"}"
+        if [[ "$NAME" =~ $PATCH ]] && [ "$((10#${BASH_REMATCH[1]}))" -gt "$LAST" ]; then LAST="$((10#${BASH_REMATCH[1]}))"; fi
+    done < <(
+        echo "$TAGS"
+        tronko_file "databases/$MARKER/tronko.dvc" main | sed -n 's/^ *tronko_release_version: *//p'
+    )
+    TRONKO_VERSION="v$CODE.$((LAST + 1))"
+    ARGS+=(--tronko-version "$TRONKO_VERSION")
+    echo "this release is $MARKER $TRONKO_VERSION"
+fi
 # These settings are this checkout's; another tronko's may differ, and publish checks them.
 [ "$CODE" = "$(cat "$HERE/../../VERSION")" ] || CODE=
 [ -n "$CODE" ] || echo "this checkout is not the tronko of $REF, so only publish checks for a model already built" >&2
@@ -301,19 +363,20 @@ NAME="tronko-release-$(echo "$MARKER" | tr 'A-Z_' 'a-z-')-$(date +%m%d%H%M)"
 CREATE=(openstack server create "$NAME" --flavor "$FLAVOR" --image "$VM_IMAGE" --network "$NETWORK"
     --boot-from-volume "$VOLUME" --user-data "$USER_DATA" --wait)
 [ -z "${KEY_NAME:-}" ] || CREATE+=(--key-name "$KEY_NAME")  # only to ssh in from inside Jetstream
+[ "$UPLOAD" = 0 ] || CREATE+=(--property gcs_copy=1)  # "wait" expects the copy's line on the console
 if [ "$DRY_RUN" = 1 ]; then
     echo "would run: ${CREATE[*]}"
     [ "$UPLOAD" = 0 ] || echo "would copy the release to $UPLOAD_URL$UPLOAD_KEY_PREFIX (policy good for $UPLOAD_HOURS h)"
-    [ "$REFDB" = 0 ] || echo "would give $MARKER $TRONKO_VERSION its row in RefDB (${REFDB_API_URL:-${REFDB_STAGE:-staging}})"
+    [ "$REFDB" = 0 ] || echo "would give $MARKER $TRONKO_VERSION its row in RefDB (${REFDB_API_URL:-${REFDB_STAGE:-prod}})"
     exit
 fi
 if [ "$REFDB" = 1 ]; then
-    REFDB_STAGE="${REFDB_STAGE:-staging}"
+    REFDB_STAGE="${REFDB_STAGE:-prod}"
     refdb_env "" "$REFDB_STAGE"
     START=(start --marker "$MARKER" --version "$TRONKO_VERSION" --forward "$FORWARD_PRIMER" --reverse "$REVERSE_PRIMER")
     [ -z "$PRIMER_ID" ] || START+=(--primer-id "$PRIMER_ID")
     [ "$NEW_PRIMER" = 0 ] || START+=(--new-primer)
-    PRIMER_ID="$(python3 "$HERE/../../scripts/refdb_row.py" "${START[@]}")" || die "RefDB has no row for this release; nothing was launched"
+    PRIMER_ID="$(python3 "$HERE/../../scripts/refdb_row.py" "${START[@]}")" || die "RefDB has no row for this release; nothing was launched (--no-refdb launches without one)"
     echo "RefDB: $PRIMER_ID $TRONKO_VERSION is tronko_running"
     CREATE+=(--property "refdb_primer=$PRIMER_ID" --property "refdb_version=$TRONKO_VERSION"
         --property "refdb_url=$REFDB_API_URL" --property "refdb_stage=$REFDB_STAGE")

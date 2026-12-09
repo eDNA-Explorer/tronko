@@ -25,6 +25,11 @@ ops/release/launch.sh --marker CO1_BF3_BR2 --rcrux-tag CO1_BF3_BR2_v1.0.0
 
 It creates the VM, runs the release image there, then pushes the release's branch and opens its PR with your own `git` and `gh`, and deletes the VM. Merging the PR tags the release `<marker>_tronko_<version>`.
 
+The VM pulls the image of `--ref`, but its boot script, the copy to Google Cloud Storage and the RefDB row come from the checkout `launch.sh` runs from.
+So `launch.sh` refuses to start unless that checkout's `ops/release` and `scripts` are `main`'s: pull first.
+A checkout that was not pulled would launch today's image without the copy, and say nothing.
+`--any-checkout` launches with the checkout as it is, to try a change to the launcher.
+
 The VM gets the storage keys and no GitHub credential. Before launching, the launcher reads the rcrux tag with your `gh`: its commit, the marker's `curated.dvc`, `data.dvc` (its NCBI taxdump) and the rcrux remote's settings. The VM then downloads the inputs from that remote by hash. It commits the release on the VM and prints it on the console as a git bundle (a few KB, with its checksum), which the launcher pushes. You can close your laptop while it runs: `launch.sh list` shows the VMs, `launch.sh logs NAME` the build output, and `launch.sh wait NAME` picks one up again. A VM whose build failed is kept, powered off, until `launch.sh delete NAME`.
 
 The launcher also copies the release's `tronko/` folder to Google Cloud Storage, under `UPLOAD_TO` (default `gs://edna-explorer-ref-dbs/tronko-databases`); `--no-upload` leaves that out.
@@ -36,18 +41,22 @@ DVC reads `.dvc/config` as it was at the tag, so a tag made before the remote wa
 The VM gets no Google credential for it: the launcher signs an upload policy for that one folder with the `js2-worker` key, good for `UPLOAD_HOURS` (default 48, which has to outlast the build), and the VM uploads with `curl`.
 Anyone who can read the VM's user data in that time can write, and overwrite, objects under that folder.
 A copy that fails does not fail the release, which is already on the `tronko` remote: `launch.sh wait` opens the PR and then says the copy failed.
+`launch.sh wait` always says what became of the copy: copied, failed, did not run, or not asked for (`--no-upload`).
 
-`--refdb` gives the release its row in RefDB before the VM exists (it needs `--tronko-version`, and does not go with `--no-upload`).
+The release also gets its row in RefDB before the VM exists; `--no-refdb` launches without one, and `--no-upload` only goes with it.
+The row is what the admin offers a release from and what the primer-ready sensor promotes, so a release without one is on the DVC remote and nowhere QC looks.
+It was opt-in (`--refdb`) at first, and the releases built without it had to be given their rows by hand afterwards.
 The row is a PrimerVersion named by the release's version, with step `tronko_running`, on the Primer whose `rcruxMarker` or id is the marker, or on `--primer-id`.
+The version is `--tronko-version`, or the one publish would choose (the tag step below), worked out before the build and handed to publish.
 `--new-primer` creates the Primer when RefDB has none; it is never created otherwise, because some rcrux markers are RefDB primers under an older name.
 `launch.sh wait` sets the step to `tronko_published` once the PR is open and the copy to Google Cloud Storage has succeeded, and to `failed_tronko` or `failed_upload` otherwise.
 It never sets `Done`: the copy is in the drop-off bucket, and the launcher cannot see the reference bucket.
 The primer-ready sensor in edna-explorer-data-pipelines sets `Done`, once the release is tagged and its files are in the reference bucket.
 It finds the release by its tag, so `launch.sh wait` records the tag (`<marker>_tronko_<version>`) on the row with `tronko_published`; the tag itself is made when the PR is merged.
 RefDB then weighs the version for its primer's default, the one QC assigns with: the newest `Done` version takes it unless the default holds a release tag.
-So use `--refdb` only where QC can read the release from the DVC objects.
+QC reads such a release from the DVC objects on the `refdbs` remote, when a run asks for it (`reference_store` in edna-explorer-data-pipelines).
 The launcher refuses a RefDB API that would make the unfinished row the default at once.
-The API is `REFDB_API_URL` and `REFDB_API_KEY`, or the `refdb-api-url-<stage>` and `refdb-api-key-<stage>` secrets of `REFDB_STAGE` (`staging` unless set to `prod`); the VM never holds the key.
+The API is `REFDB_API_URL` and `REFDB_API_KEY`, or the `refdb-api-url-<stage>` and `refdb-api-key-<stage>` secrets of `REFDB_STAGE` (`prod` unless set to `staging`: there is one drop-off bucket, and it feeds prod); the VM never holds the key.
 
 It takes every build setting below as an option (`--set KEY=VALUE`; not `--config FILE`, which the VM cannot read), plus `--ref` (the tronko commit, branch or tag to build with, default `main`), `--flavor`, `--volume` and `--dry-run`. `launch.sh --help` lists what it needs on your machine.
 
@@ -69,7 +78,7 @@ What each step does:
 | fetch | Reads the curated LCA FASTA and taxonomy, and the NCBI taxdump they were named from, from rcrux-py's DVC remote at `--rcrux-tag`. |
 | build | Runs `build-tronko-db.sh`: clustering, alignment, trees, `tronko-build`, `tronko-convert`, bwa and BWA-MEM3 indexes. Given rCRUX's taxonomy with its taxids and the taxdump (`--taxdump`), it also writes `<marker>_taxids.txt` (rCRUX's taxid per sequence) and `<marker>_lineage_taxids.txt` (below). |
 | publish | Pushes the database to this repository's `tronko` DVC remote and commits `databases/<marker>/tronko.dvc` on a `publish/...` branch. With it goes `tronko_holdout.dvc`: the files a holdout rebuild needs besides the database (below). |
-| tag | On merge, the "Tag tronko releases" workflow tags the commit. The version is the next after the marker's existing tags, or `--tronko-version`. |
+| tag | On merge, the "Tag tronko releases" workflow tags the commit. The version is `v<X.Y>.<Z>`: `X.Y` is the tronko code version (`VERSION`) and `Z` the marker's next under it, or `--tronko-version`. |
 
 The image is `linux/amd64` only, so every release comes from one platform. An arm64 host runs it under emulation, which is only practical for a small test, and only with `--set ASSIGNMENT_CHECK_READS_PER_QUERY=0`: the assignment check's scoring (polars) crashes under emulation.
 
