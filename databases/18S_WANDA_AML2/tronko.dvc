@@ -1,0 +1,10 @@
+outs:
+- md5: 79447feb10101cd0800bca4152771a69.dir
+  size: 703846037
+  nfiles: 15
+  hash: md5
+  path: tronko
+meta:
+  tronko_release_version: v2.0.0
+  rcrux_tag: 18S_WANDA_AML2_v5.0.0
+  settings: sha256:0d08214a027a
