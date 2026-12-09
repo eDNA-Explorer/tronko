@@ -49,6 +49,7 @@ It was opt-in (`--refdb`) at first, and the releases built without it had to be 
 The row is a PrimerVersion named by the release's version, with step `tronko_running`, on the Primer whose `rcruxMarker` or id is the marker, or on `--primer-id`.
 The version is `--tronko-version`, or the one publish would choose (the tag step below), worked out before the build and handed to publish.
 `--new-primer` creates the Primer when RefDB has none; it is never created otherwise, because some rcrux markers are RefDB primers under an older name.
+A new Primer is laid out as RefDB's others are: of the marker `18S_1389F_1510R`, `18S` is its `marker` and `1389F` and `1510R` its primers' names, and the whole name is its `id` and `rcruxMarker`; a marker not named `gene_forward_reverse` is refused.
 `launch.sh wait` sets the step to `tronko_published` once the PR is open and the copy to Google Cloud Storage has succeeded, and to `failed_tronko` or `failed_upload` otherwise.
 It never sets `Done`: the copy is in the drop-off bucket, and the launcher cannot see the reference bucket.
 The primer-ready sensor in edna-explorer-data-pipelines sets `Done`, once the release is tagged and its files are in the reference bucket.

@@ -12,7 +12,9 @@ start finds the release's Primer and gives it a PrimerVersion with step
 "tronko_running", then prints the Primer's id. The Primer is --primer-id, or the
 one whose rcruxMarker or id is the marker. It is created only with --new-primer:
 some rcrux markers are renames of a primer RefDB has under an older name, and a
-second Primer for it would split its versions.
+second Primer for it would split its versions. A new Primer is laid out as
+RefDB's others are: of the marker 18S_1389F_1510R, "18S" is its marker and
+"1389F" and "1510R" its primers' names; the whole name is its id and rcruxMarker.
 
 step sets the version's step: "tronko_published" once the release is published
 and copied, "failed_tronko" or "failed_upload" otherwise. It never sets "Done":
@@ -130,10 +132,24 @@ def find_primer(
             f"RefDB has no primer {wanted}; pass --primer-id for the primer this marker is in RefDB, "
             "or --new-primer to create it"
         )
+    names = marker.split("_")
+    if len(names) != 3:
+        raise RefdbError(
+            f"--new-primer reads the gene and primer names from a marker named gene_forward_reverse, which "
+            f"{marker} is not; create its primer in RefDB and pass --primer-id"
+        )
     return api.call(
         "POST",
         "/v1/primers",
-        {"id": wanted, "marker": wanted, "forwardSequence": pair[0], "reverseSequence": pair[1], "rcruxMarker": marker},
+        {
+            "id": wanted,
+            "marker": names[0],
+            "forwardSequence": pair[0],
+            "reverseSequence": pair[1],
+            "forwardCitationName": names[1],
+            "reverseCitationName": names[2],
+            "rcruxMarker": marker,
+        },
     )
 
 
