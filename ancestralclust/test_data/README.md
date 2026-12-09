@@ -27,3 +27,10 @@ If the clustering algorithm itself changes (not just performance optimizations),
 rm -rf ancestralclust/test_data/golden_output/*
 # Run the command above, then commit the new golden output
 ```
+
+## far_sequences.fasta
+
+Input of `test_far_sequences.sh`: 260 sequences of 50 bases within 5 changes of one
+random sequence, and 60 within 3 changes of a sequence that differs from it at every
+base, in shuffled order. Synthetic, so there is no golden output: the test checks that
+the run ends cleanly and that each sequence is in exactly one cluster.

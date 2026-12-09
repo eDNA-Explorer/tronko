@@ -1822,7 +1822,15 @@ void *runAssignToCluster(void *ptr){
 	//char** assignedSeqs = mstr->assignedSeqs;
 	int* chooseK = mstr->chooseK;
 	int i,j,k,l,m;
-	int closestCluster;
+	/* No cluster wins the comparison in the loop below when every distance is 1
+	 * or more (a JC distance passes 1 at 55% mismatches). A round that made at
+	 * most one cut has a threshold of 1, so such a sequence is assigned all the
+	 * same, to whatever closestCluster holds: the cluster of the sequence before
+	 * it in this thread or, before the thread has set one, nothing. That was
+	 * stack garbage, which printClusters skipped and saveCLSTR used as an array
+	 * index (12S_Chon01-F_Chon01-R, 33,871 sequences of 42-124 bp: a
+	 * segmentation fault on every run). It is now cluster 1. */
+	int closestCluster=1;
 	double distance=0;
 	double shortest_distance=1;
 	int* clusterSize = mstr->clusterSize;
@@ -4057,8 +4065,11 @@ int readInXNumberOfLines(int numberOfLinesToRead, gzFile query_reads, int* assig
 			 * every remaining unassigned record is admissible -- previously
 			 * they all fell through to the silent `else if (buffer[0]=='>')`
 			 * below and were dropped. The k>=kseqs test short-circuits before
-			 * assignedReads[k], so the out-of-bounds read stays fixed. */
-			if ( (k >= kseqs || iter != assignedReads[k]) && assignedSeqs[iter] == -1 && buffer[0] == '>' ){
+			 * assignedReads[k], so the out-of-bounds read stays fixed.
+			 *
+			 * buffer[0] is tested first: on the last record's sequence line iter
+			 * equals the number of sequences, one past the end of assignedSeqs. */
+			if ( buffer[0] == '>' && (k >= kseqs || iter != assignedReads[k]) && assignedSeqs[iter] == -1 ){
 				if (refresh >= numberOfLinesToRead){
 					break;
 				}
