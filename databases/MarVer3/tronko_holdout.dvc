@@ -1,0 +1,10 @@
+outs:
+- md5: 581a094575bb56b5f1b7ef77bd8783ae.dir
+  size: 429848318
+  nfiles: 4
+  hash: md5
+  path: tronko_holdout
+meta:
+  tronko_release_version: v2.0.0
+  rcrux_tag: MarVer3_v5.0.0
+  settings: sha256:0d08214a027a
