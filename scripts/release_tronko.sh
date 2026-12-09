@@ -255,7 +255,8 @@ if has_step build; then
     check_accession_sets "$FASTA" "$TAXONOMY" || die "the FASTA and the taxonomy cover different accessions"
 
     BUILD_ARGS=(-f "$FASTA" -t "$SOURCE_TAXONOMY" -o "$OUT" -p "$MARKER" -T "$THREADS"
-        --rcrux-tag "$(input_field rcrux_tag)"
+        --rcrux-tag "$(input_field rcrux_tag)" --rcrux-commit "$(input_field rcrux_commit)"
+        --rcrux-tier curated --rcrux-tier-md5 "$(input_field input_md5)"
         -C "$CLUSTER_CUTOFF" -B "$ANCESTRALCLUST_BIN_SIZE" -P "$ANCESTRALCLUST_MIN_DESCENDANTS"
         ${CLUSTER_JOBS:+-J "$CLUSTER_JOBS"} --tree-tool "$TREE_TOOL" --tb-jobs "$TRONKO_BUILD_JOBS"
         --ancestralclust-args "$ANCESTRALCLUST_ARGS" --famsa-args "$FAMSA_ARGS"

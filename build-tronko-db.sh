@@ -46,6 +46,10 @@
 #                   Step 2. All are recorded in build_metadata.json.
 #   --rcrux-tag  rCRUX marker git tag this build's input came from, recorded
 #                verbatim in build_metadata.json for provenance (optional)
+#   --rcrux-commit SHA, --rcrux-tier NAME, --rcrux-tier-md5 MD5
+#                the tag's commit, the tier the input is and that tier's md5,
+#                for an input copied out of its rCRUX checkout, where the path
+#                no longer says them (optional)
 
 set -euo pipefail
 
@@ -62,6 +66,7 @@ AC_CUTOFF=25000
 AC_BIN_SIZE=20000
 AC_DESCENDANTS=75
 RCRUX_TAG=""
+GIVEN_RCRUX_COMMIT=""; GIVEN_RCRUX_TIER=""; GIVEN_RCRUX_TIER_MD5=""
 TAXDUMP=""
 TB_JOBS=1
 TB_THREADS=""
@@ -87,6 +92,9 @@ while [[ $# -gt 0 ]]; do
         --taxdump) TAXDUMP="$2"; shift 2 ;;
         --rcrux-tag) RCRUX_TAG="$2"; shift 2 ;;
         --rcrux-tag=*) RCRUX_TAG="${1#*=}"; shift ;;
+        --rcrux-commit) GIVEN_RCRUX_COMMIT="$2"; shift 2 ;;
+        --rcrux-tier) GIVEN_RCRUX_TIER="$2"; shift 2 ;;
+        --rcrux-tier-md5) GIVEN_RCRUX_TIER_MD5="$2"; shift 2 ;;
         --tb-jobs) TB_JOBS="$2"; shift 2 ;;
         --tb-jobs=*) TB_JOBS="${1#*=}"; shift ;;
         --tb-threads) TB_THREADS="$2"; shift 2 ;;
@@ -871,6 +879,10 @@ detect_rcrux_provenance() {
     return 0
 }
 detect_rcrux_provenance "$INPUT_FASTA" || true
+# A release builds from a fetched copy, whose path says nothing: what it was given wins.
+RCRUX_COMMIT="${GIVEN_RCRUX_COMMIT:-$RCRUX_COMMIT}"
+RCRUX_TIER="${GIVEN_RCRUX_TIER:-$RCRUX_TIER}"
+RCRUX_TIER_MD5="${GIVEN_RCRUX_TIER_MD5:-$RCRUX_TIER_MD5}"
 # JSON string-or-null, so absent provenance doesn't emit bare/empty values
 jstr() { [ -n "${1:-}" ] && printf '"%s"' "$1" || printf 'null'; }
 

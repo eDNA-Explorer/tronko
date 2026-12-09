@@ -202,6 +202,11 @@ def test_one_cluster_build_is_published_with_its_settings(env):
     assert args[args.index("-s") + 1] == "0.1" and "-L" in args and "--min-leaf" not in args
     assert args[args.index("--tree-tool") + 1] == "veryfasttree"
     assert "-J" not in args  # no cap: Step 2's thread shares decide
+    # The build cannot read the tier from a fetched copy's path, so it is told.
+    inputs = json.loads((work / "input" / "inputs.json").read_text())
+    assert args[args.index("--rcrux-commit") + 1] == inputs["rcrux_commit"]
+    assert args[args.index("--rcrux-tier") + 1] == "curated"
+    assert args[args.index("--rcrux-tier-md5") + 1] == inputs["input_md5"]
 
     # The build gets rCRUX's taxonomy as it is, with the taxdump, and publishes the
     # taxonomy as accession and lineage with the taxids beside it.
@@ -422,7 +427,8 @@ def test_the_real_build_makes_a_database_from_a_small_input(tmp_path, monkeypatc
     write_taxdump(work / "input" / "taxdump", [])  # taxid 1 is the root, which names no rank
     (work / "input" / "inputs.json").write_text(
         json.dumps(
-            {"rcrux_tag": "EXAMPLE_v1.0.0", "fasta": "lca.fasta", "taxonomy": "lca_taxonomy.txt"},
+            {"rcrux_tag": "EXAMPLE_v1.0.0", "fasta": "lca.fasta", "taxonomy": "lca_taxonomy.txt",
+             "rcrux_commit": "c" * 40, "input_md5": "d" * 32 + ".dir"},
             indent=2,
         )
     )
@@ -460,6 +466,8 @@ def test_the_real_build_makes_a_database_from_a_small_input(tmp_path, monkeypatc
     assert build["tree_tool"] == "raxml" and build["reference_sequences"] == len(ids)
     assert build["tronko_build_args"] == "--one-thread-below 0"
     assert build["rcrux_tag"] == "EXAMPLE_v1.0.0"
+    assert build["rcrux_commit"] == "c" * 40
+    assert (build["rcrux_tier"], build["rcrux_tier_md5"]) == ("curated", "d" * 32 + ".dir")
 
 
 @pytest.mark.parametrize(
