@@ -397,7 +397,7 @@ REAL_TOOLS = (
     "nw_reroot",
     "bwa",
     "bwa-mem3",
-    "raxmlHPC-PTHREADS",
+    "FastTree",
     "fasta2phyml.pl",
     "make",
     "gcc",
@@ -410,7 +410,8 @@ REAL_TOOLS = (
 )
 def test_the_real_build_makes_a_database_from_a_small_input(tmp_path, monkeypatch):
     """release_tronko.sh's build step with the real build-tronko-db.sh and
-    tronko-build, compiled from a clone of this checkout's HEAD."""
+    tronko-build, compiled from a clone of this checkout's HEAD. With FastTree: tronko-build
+    runs three RAxML at once with 8 threads each, 15 minutes on a 4-CPU runner."""
     example = REPO / "tronko-build" / "example_datasets" / "single_tree"
     records = (example / "Charadriiformes.fasta").read_text().split(">")[1:41]
     ids = [record.split("\n", 1)[0] for record in records]
@@ -440,7 +441,7 @@ def test_the_real_build_makes_a_database_from_a_small_input(tmp_path, monkeypatc
     result = subprocess.run(
         ["bash", str(tronko / "scripts" / "release_tronko.sh"), "--marker", "EXAMPLE",
          "--work", str(work), "--steps", "build", "--threads", "2",
-         "--set", "TREE_TOOL=raxml", "--set", "TRONKO_BUILD_ARGS=--one-thread-below 0",
+         "--set", "TREE_TOOL=fasttree", "--set", "TRONKO_BUILD_ARGS=--one-thread-below 0",
          "--set", "ASSIGNMENT_CHECK_READS_PER_QUERY=0"],
         capture_output=True, text=True, check=False,
     )  # fmt: skip
@@ -463,7 +464,7 @@ def test_the_real_build_makes_a_database_from_a_small_input(tmp_path, monkeypatc
     assert all(row.endswith("\t\t") for row in table)  # taxid 1 is the root, which names no rank
     assert "lineage taxids:" in (work / "build.log").read_text()
     build = json.loads((work / "params.json").read_text())["build"]
-    assert build["tree_tool"] == "raxml" and build["reference_sequences"] == len(ids)
+    assert build["tree_tool"] == "fasttree" and build["reference_sequences"] == len(ids)
     assert build["tronko_build_args"] == "--one-thread-below 0"
     assert build["rcrux_tag"] == "EXAMPLE_v1.0.0"
     assert build["rcrux_commit"] == "c" * 40
