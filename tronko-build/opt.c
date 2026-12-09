@@ -664,8 +664,10 @@ double findmax_Arr(double newinvecter[], double lowbound[], double upbound[], in
 		for (i=1; i<=n; i++){
             if (newinvecter[i]==lowbound[i])
                 newinvecter[i]= newinvecter[i]+fabs(1.05*newinvecter[i]);
+            /* 5% inside the bound. Subtracting 105% flipped the sign (20 -> -1, a
+               branch of 2.0 -> -0.1), and the fit then ended on that invalid model. */
             else if (newinvecter[i]==upbound[i])
-                newinvecter[i]= newinvecter[i]-fabs(1.05*newinvecter[i]);
+                newinvecter[i]= newinvecter[i]-fabs(0.05*newinvecter[i]);
         }
         
 	//do    {
