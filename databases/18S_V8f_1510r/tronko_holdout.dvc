@@ -1,6 +1,6 @@
 outs:
-- md5: 1fe50f22fd7b601fa4ede74918c61ac0.dir
-  size: 330668854
+- md5: 51268d7cbe4d08b5458569fce3080581.dir
+  size: 330499997
   nfiles: 4
   hash: md5
   path: tronko_holdout
