@@ -1,0 +1,10 @@
+outs:
+- md5: 8265b0435aa4ad7a5b4299b38379288c.dir
+  size: 182125202
+  nfiles: 15
+  hash: md5
+  path: tronko
+meta:
+  tronko_release_version: v2.0.0
+  rcrux_tag: Cytb_Cytb-F_Cytb-R_v5.0.0
+  settings: sha256:0d08214a027a
