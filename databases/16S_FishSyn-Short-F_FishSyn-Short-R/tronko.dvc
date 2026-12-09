@@ -1,0 +1,10 @@
+outs:
+- md5: 2bb044815ca3bcb2b6725df430207f5b.dir
+  size: 60660452
+  nfiles: 15
+  hash: md5
+  path: tronko
+meta:
+  tronko_release_version: v2.0.0
+  rcrux_tag: 16S_FishSyn-Short-F_FishSyn-Short-R_v5.0.0
+  settings: sha256:0d08214a027a
