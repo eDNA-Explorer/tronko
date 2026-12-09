@@ -1,0 +1,10 @@
+outs:
+- md5: d6c1a748b516daa0b0260d275dd804d5.dir
+  size: 11085287
+  nfiles: 15
+  hash: md5
+  path: tronko
+meta:
+  tronko_release_version: v2.0.0
+  rcrux_tag: rbcL_Diat-rbcL-705F_Diat-rbcL-808R_v5.0.0
+  settings: sha256:0d08214a027a
