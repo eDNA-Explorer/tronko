@@ -1,0 +1,10 @@
+outs:
+- md5: cab777429cd3a56585bfbcfe9ee9cb06.dir
+  size: 81740783
+  nfiles: 15
+  hash: md5
+  path: tronko
+meta:
+  tronko_release_version: v2.0.0
+  rcrux_tag: 12S_12S-F1_12S-R1_v5.0.0
+  settings: sha256:0d08214a027a
