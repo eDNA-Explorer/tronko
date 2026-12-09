@@ -8,6 +8,10 @@
 #      on a 4-core CI runner.
 #   3. A partition whose sequences are all identical (4 copies in a cluster of 12) must
 #      build: FastTree gives it a tree of zero-length branches, which nw_reroot rejects.
+#   4. A tree whose fit puts a branch length and two GTR parameters on their upper bounds
+#      (partition 21548 of 16S_V16S-U-F_V16S-U-R at rcrux v5.0.0: 16 low-complexity A/T
+#      sequences that do not align) must build, and every posterior it writes must be a
+#      probability.
 # Usage: tests/test_tronko_build_golden.sh
 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -77,6 +81,23 @@ if [ "$tool" = "-a" ]; then
 else
     echo "  SKIP: needs famsa, nw_reroot and FastTree on PATH"
 fi
+
+echo "--- fit with parameters on their upper bounds (valid posteriors) ---"
+out=$(mktemp -d)
+in="$PROJECT_DIR/tests/data/fit_at_upper_bound"
+"$TRONKO_BUILD" -l -m "$in/partition_MSA.fasta" -x "$in/partition_taxonomy.txt" \
+    -t "$in/RAxML_bestTree.partition.reroot" -d "$out" > "$out/log" 2>&1; rc=$?
+# A posterior row is four probabilities, or four -1 for missing data.
+invalid=$(awk -F '\t' 'NF == 4 && $0 != "-1\t-1\t-1\t-1" {
+    for (i = 1; i <= 4; i++) if ($i !~ /^[0-9.e-]+$/ || $i < -1e-9 || $i > 1 + 1e-9) n++
+} END { print n + 0 }' "$out/reference_tree.txt" 2>/dev/null)
+if [ "$rc" -eq 0 ] && [ "$invalid" = 0 ]; then
+    echo "  PASS"; PASS=$((PASS + 1))
+else
+    echo "  FAIL (exit $rc, ${invalid:-no} posterior values outside 0..1)"
+    grep -a -m 1 '^Error' "$out/log" || tail -3 "$out/log"; FAIL=$((FAIL + 1))
+fi
+rm -rf "$out"
 
 echo "=== $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]
