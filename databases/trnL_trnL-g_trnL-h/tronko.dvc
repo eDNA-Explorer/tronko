@@ -1,0 +1,10 @@
+outs:
+- md5: f639869adf9c44674e193e3dcba743bb.dir
+  size: 20726361
+  nfiles: 15
+  hash: md5
+  path: tronko
+meta:
+  tronko_release_version: v2.0.0
+  rcrux_tag: trnL_trnL-g_trnL-h_v5.0.0
+  settings: sha256:0d08214a027a
