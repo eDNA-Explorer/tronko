@@ -213,22 +213,41 @@ def test_start_stops_loudly_if_the_default_moved_anyway(refdb):
 
 
 def test_start_creates_a_primer_only_when_told_to(refdb):
-    refused = start(refdb, marker="18S_New", *("--forward", "GGCC"))
+    refused = start(refdb, marker="18S_New-F_New-R", *("--forward", "GGCC"))
     assert refused.returncode == 1
-    assert "RefDB has no primer 18S_New" in refused.stderr and "--new-primer" in refused.stderr
+    assert "RefDB has no primer 18S_New-F_New-R" in refused.stderr and "--new-primer" in refused.stderr
     assert refdb.writes == []
 
     created = row(
-        refdb, "start", "--marker", "18S_New", "--version", VERSION, "--forward", "ggcc", "--reverse", "TTGA", "--new-primer"
+        refdb, "start", "--marker", "18S_New-F_New-R", "--version", VERSION, "--forward", "ggcc", "--reverse", "TTGA",
+        "--new-primer",
     )  # fmt: skip
     assert created.returncode == 0, created.stderr
-    assert created.stdout.strip() == "18S_New"
+    assert created.stdout.strip() == "18S_New-F_New-R"
+    # Laid out as RefDB's other primers: the gene is the marker users see, the full name the link to rcrux.
     assert refdb.writes[0] == (
         "/v1/primers",
-        {"id": "18S_New", "marker": "18S_New", "forwardSequence": "GGCC", "reverseSequence": "TTGA", "rcruxMarker": "18S_New"},
+        {
+            "id": "18S_New-F_New-R",
+            "marker": "18S",
+            "forwardSequence": "GGCC",
+            "reverseSequence": "TTGA",
+            "forwardCitationName": "New-F",
+            "reverseCitationName": "New-R",
+            "rcruxMarker": "18S_New-F_New-R",
+        },
+    )
+    assert refdb.step("18S_New-F_New-R") == "tronko_running"
+    assert refdb.primers["18S_New-F_New-R"]["ltsPrimerVersionId"] is None
+
+
+def test_a_new_primer_needs_a_marker_named_gene_forward_reverse(refdb):
+    refused = row(
+        refdb, "start", "--marker", "18S_New", "--version", VERSION, "--forward", "GGCC", "--reverse", "TTGA", "--new-primer"
     )  # fmt: skip
-    assert refdb.step("18S_New") == "tronko_running"
-    assert refdb.primers["18S_New"]["ltsPrimerVersionId"] is None
+    assert refused.returncode == 1
+    assert "gene_forward_reverse" in refused.stderr and "--primer-id" in refused.stderr
+    assert refdb.writes == []
 
 
 def test_start_names_the_primer_that_has_the_same_sequences(refdb):
