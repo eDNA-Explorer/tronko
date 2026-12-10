@@ -44,3 +44,9 @@ Input of `test_two_groups.sh`: 150 sequences (`a`) within 3 changes of one rando
 100-base sequence and 150 (`b`) within 3 changes of another that differs from it at 20
 bases. No insertions or deletions, so no alignment column is mostly gaps. Synthetic;
 the test checks that each group is one cluster.
+
+## capped_branch.fasta
+
+Input of `test_root_fit.sh`: 86 sequences of 104-228 bp, one cluster of the
+16S_V16S-U-F_V16S-U-R reference. Fitting its tree puts a branch on the 2.0 cap. The
+test checks that the cluster's root sequence holds all four bases.

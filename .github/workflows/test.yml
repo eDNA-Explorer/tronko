@@ -53,6 +53,7 @@ jobs:
         bash ancestralclust/test_consistency.sh
         bash ancestralclust/test_far_sequences.sh
         bash ancestralclust/test_two_groups.sh
+        bash ancestralclust/test_root_fit.sh
     
     - name: Build tronko-assign
       run: |
