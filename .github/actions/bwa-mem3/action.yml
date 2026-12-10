@@ -1,0 +1,25 @@
+name: BWA-MEM3
+description: >
+  Puts the BWA-MEM3 tronko-assign runs (pinned v0.14.0) beside it, from the cache or built with
+  clang 19. Run it after apt-get update and after any make clean in tronko-assign.
+
+runs:
+  using: composite
+  steps:
+    - id: cache
+      uses: actions/cache@v4
+      with:
+        path: tronko-assign/build/bwa-mem3
+        key: bwa-mem3-v0.14.0-5c1d5e3-clang19-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tronko-assign/scripts/build_bwa_mem3.sh') }}
+
+    # clang 19 with LLVM is a 150 MB download that takes minutes to an hour when the mirror is
+    # slow, so it is installed only to build. The cached binary runs with libomp and libdeflate.
+    - shell: bash
+      run: |
+        if [ "${{ steps.cache.outputs.cache-hit }}" = true ]; then
+          sudo apt-get install -y libomp5 libdeflate0
+          cp tronko-assign/build/bwa-mem3/bwa-mem3 tronko-assign/bwa-mem3
+        else
+          sudo apt-get install -y clang-19 libomp-19-dev libdeflate-dev autoconf automake libtool cmake
+          make -C tronko-assign bwa-mem3
+        fi
