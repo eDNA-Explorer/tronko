@@ -3876,13 +3876,6 @@ int printRootSeqs(char** rootSeqs, node** treeArr, int numbase, int root, int wh
 	//}
 	//}
 	//for(i=0;i<numberOfRoots;i++){
-	int new_numbase=0;
-	for(j=0; j<numbase; j++){
-		if ( rootSeqs[whichRoot][j] =='\0' ){
-			new_numbase = j;
-			break;
-		}
-	}
 	if (opt.root[0] != '\0' ){
 		FILE* root_sequences_file;
 		if ( first_time == 1){
@@ -3892,7 +3885,7 @@ int printRootSeqs(char** rootSeqs, node** treeArr, int numbase, int root, int wh
 			if (( root_sequences_file = fopen(opt.root,"a")) == (FILE *) NULL ) fprintf(stderr,"FASTA file could not be opened.\n");
 		}
 		fprintf(root_sequences_file,">%d\n",whichRoot);
-		for(j=0;j<new_numbase;j++){
+		for(j=0;j<counter;j++){
 			//if ( gapped[j] != 1 ){
 				fprintf(root_sequences_file,"%c",rootSeqs[whichRoot][j]);
 			//}
@@ -3901,7 +3894,7 @@ int printRootSeqs(char** rootSeqs, node** treeArr, int numbase, int root, int wh
 		fclose(root_sequences_file);
 	}
 	//}
-	return new_numbase;
+	return counter;
 }
 void swap(int* xp, int* yp){
 	int temp = *xp;
