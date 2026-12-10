@@ -49,10 +49,11 @@ jobs:
     - name: Build ancestralclust
       run: make -C ancestralclust
 
-    - name: AncestralClust regression tests (golden clusters; sequences far from every cluster)
+    - name: AncestralClust regression tests (golden clusters; sequences far from every cluster; two separate groups)
       run: |
         bash ancestralclust/test_consistency.sh
         bash ancestralclust/test_far_sequences.sh
+        bash ancestralclust/test_two_groups.sh
     
     - name: Build tronko-assign
       run: |

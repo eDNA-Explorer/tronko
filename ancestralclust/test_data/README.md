@@ -33,7 +33,14 @@ rm -rf ancestralclust/test_data/golden_output/*
 Input of `test_far_sequences.sh`: 288 sequences within 3 changes of one random
 50-base sequence, a third of them with one inserted base, and 32 within 2 changes of
 a sequence that differs from it at every base. The insertions give the cluster's
-alignment a column that is mostly gaps; without one, AncestralClust reads the
-cluster's root as empty and every distance to it is 1, which is another fault.
+alignment a column that is mostly gaps. Older versions read the root of a cluster
+without one as empty, and every distance to it as 1 (see two_groups.fasta).
 Synthetic, so there is no golden output: the test checks that the run ends cleanly
 and that each sequence is in exactly one cluster.
+
+## two_groups.fasta
+
+Input of `test_two_groups.sh`: 150 sequences (`a`) within 3 changes of one random
+100-base sequence and 150 (`b`) within 3 changes of another that differs from it at 20
+bases. No insertions or deletions, so no alignment column is mostly gaps. Synthetic;
+the test checks that each group is one cluster.
