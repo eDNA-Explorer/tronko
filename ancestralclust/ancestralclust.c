@@ -1822,17 +1822,17 @@ void *runAssignToCluster(void *ptr){
 	//char** assignedSeqs = mstr->assignedSeqs;
 	int* chooseK = mstr->chooseK;
 	int i,j,k,l,m;
-	/* No cluster wins the comparison in the loop below when every distance is 1
-	 * or more (a JC distance passes 1 at 55% mismatches). A round that made at
-	 * most one cut has a threshold of 1, so such a sequence is assigned all the
-	 * same, to whatever closestCluster holds: the cluster of the sequence before
-	 * it in this thread or, before the thread has set one, nothing. That was
-	 * stack garbage, which printClusters skipped and saveCLSTR used as an array
-	 * index (12S_Chon01-F_Chon01-R, 33,871 sequences of 42-124 bp: a
-	 * segmentation fault on every run). It is now cluster 1. */
+	/* A round that made at most one cut has a threshold of 1, and a JC distance
+	 * passes 1 at 55% mismatches, so a sequence at 1 or more from every cluster
+	 * is assigned all the same: to the nearest cluster. The search below used to
+	 * start at 1, no cluster won it, and the sequence went to whatever
+	 * closestCluster held: the cluster of the sequence before it in this thread
+	 * or, before the thread had set one, stack garbage, which printClusters
+	 * skipped and saveCLSTR used as an array index (12S_Chon01-F_Chon01-R,
+	 * 33,871 sequences of 42-124 bp: a segmentation fault on every run). */
 	int closestCluster=1;
 	double distance=0;
-	double shortest_distance=1;
+	double shortest_distance=INFINITY;
 	int* clusterSize = mstr->clusterSize;
 	//int next=0;
 	int numAssigned=0;
@@ -1874,7 +1874,7 @@ void *runAssignToCluster(void *ptr){
 	//allocateMemForAlign(&DATA,fasta_specs[1],&mult);
 	//for(i=start; i<end; i++){
 	for(i=start; i<end; i++){
-		shortest_distance=1;
+		shortest_distance=INFINITY;
 		int query_len = strlen(readsStruct->sequence[i]); // OPT6: Compute query length once per sequence
 			for(j=1; j<number_of_clusters; j++){
 				if (mstr->use_nw==0){
@@ -1892,7 +1892,7 @@ void *runAssignToCluster(void *ptr){
 				}
 			}
 			//printf("thread %d\t%s\t%d\t%lf\t%s\n",mstr->threadnumber,seqNames[i],closestCluster,shortest_distance,taxonomy[i]);
-			if (shortest_distance > average){
+			if (fmin(shortest_distance,1) > average){
 				//printf("making new cluster for %s number of clusters now %d\n",seqNames[i],number_of_clusters);
 				//if (num_threads==1){
 				/*
@@ -4171,8 +4171,10 @@ double calculateAverageDistanceBetweenClusters(node** tree, int number_of_leaves
 	//double distances[number_of_combinations];
 	//need to fix this
 	double distances[2*number_of_combinations];
-	for(i=1; i<number_of_clusters-1; i++){
-		for(j=i+1; j<number_of_clusters-1; j++){
+	/* number_of_clusters is one past the last cluster. These loops stopped one
+	 * short of it, so the last cluster was left out, and two clusters gave 0/0. */
+	for(i=1; i<number_of_clusters; i++){
+		for(j=i+1; j<number_of_clusters; j++){
 			totalDistance1=0;
 			numPairs=0;
 			for(k=0; k<number_of_leaves; k++){
