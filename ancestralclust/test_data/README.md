@@ -30,7 +30,10 @@ rm -rf ancestralclust/test_data/golden_output/*
 
 ## far_sequences.fasta
 
-Input of `test_far_sequences.sh`: 260 sequences of 50 bases within 5 changes of one
-random sequence, and 60 within 3 changes of a sequence that differs from it at every
-base, in shuffled order. Synthetic, so there is no golden output: the test checks that
-the run ends cleanly and that each sequence is in exactly one cluster.
+Input of `test_far_sequences.sh`: 288 sequences within 3 changes of one random
+50-base sequence, a third of them with one inserted base, and 32 within 2 changes of
+a sequence that differs from it at every base. The insertions give the cluster's
+alignment a column that is mostly gaps; without one, AncestralClust reads the
+cluster's root as empty and every distance to it is 1, which is another fault.
+Synthetic, so there is no golden output: the test checks that the run ends cleanly
+and that each sequence is in exactly one cluster.

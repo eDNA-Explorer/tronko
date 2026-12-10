@@ -2,12 +2,12 @@
 # test_far_sequences.sh — sequences at distance 1 or more from every cluster are still clustered
 # Run from the repository root: bash ancestralclust/test_far_sequences.sh
 #
-# test_data/far_sequences.fasta holds 260 sequences close to one another and 60
-# that differ from them at almost every base. With the release build's flags the
-# 60 reach a round that has a single cluster, none of them nearer to it than
-# distance 1. AncestralClust then read a cluster number it had never set for the
-# first such sequences of a thread, and crashed (12S_Chon01-F_Chon01-R: 33,871
-# sequences of 42-124 bp, segmentation fault on every attempt).
+# test_data/far_sequences.fasta holds two groups that differ from each other at
+# almost every base. The flags below put both in one cluster, whose root resembles
+# one group, so the other is at distance 1 or more from the only cluster there is.
+# AncestralClust then read a cluster number it had never set for the first such
+# sequences of a thread, and crashed (12S_Chon01-F_Chon01-R: 33,871 sequences of
+# 42-124 bp, segmentation fault on every attempt).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -21,9 +21,9 @@ if [[ ! -x "$BINARY" ]]; then
     exit 1
 fi
 
-# The flags build-tronko-db.sh passes: -b 4 -r 120 -p 75 for 30,000 to 40,000 sequences, 32 threads.
+# 60 seeds and -p 75: no branch can be cut, so there is one cluster and a threshold of 1.
 status=0
-"$BINARY" -f -i "$INPUT" -b 4 -r 120 -p 75 -l "$(wc -l < "$INPUT")" -c 32 -d "$OUT" > "$OUT/log" 2>&1 || status=$?
+"$BINARY" -f -i "$INPUT" -b 2 -r 60 -p 75 -l "$(wc -l < "$INPUT")" -c 32 -d "$OUT" > "$OUT/log" 2>&1 || status=$?
 if [[ "$status" -ne 0 ]]; then
     echo "FAIL: ancestralclust exited with status $status"
     tail -5 "$OUT/log"
