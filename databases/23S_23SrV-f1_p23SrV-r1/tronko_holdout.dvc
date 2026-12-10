@@ -1,0 +1,10 @@
+outs:
+- md5: 4e56eab358d554fdcec31c867a28f37e.dir
+  size: 90435266
+  nfiles: 4
+  hash: md5
+  path: tronko_holdout
+meta:
+  tronko_release_version: v2.0.0
+  rcrux_tag: 23S_23SrV-f1_p23SrV-r1_v5.0.0
+  settings: sha256:0d08214a027a
