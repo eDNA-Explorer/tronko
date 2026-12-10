@@ -4171,8 +4171,10 @@ double calculateAverageDistanceBetweenClusters(node** tree, int number_of_leaves
 	//double distances[number_of_combinations];
 	//need to fix this
 	double distances[2*number_of_combinations];
-	for(i=1; i<number_of_clusters-1; i++){
-		for(j=i+1; j<number_of_clusters-1; j++){
+	/* number_of_clusters is one past the last cluster. These loops stopped one
+	 * short of it, so the last cluster was left out, and two clusters gave 0/0. */
+	for(i=1; i<number_of_clusters; i++){
+		for(j=i+1; j<number_of_clusters; j++){
 			totalDistance1=0;
 			numPairs=0;
 			for(k=0; k<number_of_leaves; k++){

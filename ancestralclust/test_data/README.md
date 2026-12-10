@@ -38,6 +38,9 @@ without one as empty, and every distance to it as 1 (see two_groups.fasta).
 Synthetic, so there is no golden output: the test checks that the run ends cleanly
 and that each sequence is in exactly one cluster.
 
+`test_two_clusters.sh` runs the same input with flags that make two clusters in the
+first round, and checks that the round's threshold is a number.
+
 ## two_groups.fasta
 
 Input of `test_two_groups.sh`: 150 sequences (`a`) within 3 changes of one random
