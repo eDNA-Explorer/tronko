@@ -47,7 +47,7 @@ The release also gets its row in RefDB before the VM exists; `--no-refdb` launch
 The row is what the admin offers a release from and what the primer-ready sensor promotes, so a release without one is on the DVC remote and nowhere QC looks.
 It was opt-in (`--refdb`) at first, and the releases built without it had to be given their rows by hand afterwards.
 The row is a PrimerVersion named by the release's version, with step `tronko_running`, on the Primer whose `rcruxMarker` or id is the marker, or on `--primer-id`.
-The version is `--tronko-version`, or the one publish would choose (the tag step below), worked out before the build and handed to publish.
+The version is worked out before the build and handed to publish (the tag step below).
 `--new-primer` creates the Primer when RefDB has none; it is never created otherwise, because some rcrux markers are RefDB primers under an older name.
 A new Primer is laid out as RefDB's others are: of the marker `18S_1389F_1510R`, `18S` is its `marker` and `1389F` and `1510R` its primers' names, and the whole name is its `id` and `rcruxMarker`; a marker not named `gene_forward_reverse` is refused.
 `launch.sh wait` sets the step to `tronko_published` once the PR is open and the copy to Google Cloud Storage has succeeded, and to `failed_tronko` or `failed_upload` otherwise.
@@ -79,7 +79,7 @@ What each step does:
 | fetch | Reads the curated LCA FASTA and taxonomy, and the NCBI taxdump they were named from, from rcrux-py's DVC remote at `--rcrux-tag`. |
 | build | Runs `build-tronko-db.sh`: clustering, alignment, trees, `tronko-build`, `tronko-convert`, bwa and BWA-MEM3 indexes. Given rCRUX's taxonomy with its taxids and the taxdump (`--taxdump`), it also writes `<marker>_taxids.txt` (rCRUX's taxid per sequence) and `<marker>_lineage_taxids.txt` (below). |
 | publish | Pushes the database to this repository's `tronko` DVC remote and commits `databases/<marker>/tronko.dvc` on a `publish/...` branch. With it goes `tronko_holdout.dvc`: the files a holdout rebuild needs besides the database (below). |
-| tag | On merge, the "Tag tronko releases" workflow tags the commit. The version is `v<X.Y>.<Z>`: `X.Y` is the tronko code version (`VERSION`) and `Z` the marker's next under it, or `--tronko-version`. |
+| tag | On merge, the "Tag tronko releases" workflow tags the commit. The version is `v<X.Y>.<Z>`: `X.Y` is the tronko code version (`VERSION`) and `Z` the number of the rcrux release it was built from, kept in `databases/<marker>/rcrux_releases.tsv` (tronko 2.0 on a marker's second v5 rcrux release is `v2.0.1`; `scripts/rcrux_number.py` has the rule). One code version on one rcrux release is one release: other settings need a new `VERSION`. |
 
 The image is `linux/amd64` only, so every release comes from one platform. An arm64 host runs it under emulation, which is only practical for a small test, and only with `--set ASSIGNMENT_CHECK_READS_PER_QUERY=0`: the assignment check's scoring (polars) crashes under emulation.
 

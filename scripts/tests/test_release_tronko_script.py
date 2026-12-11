@@ -20,7 +20,7 @@ from conftest import copy_repos, lineage_nodes, write_taxdump
 SCRIPTS = Path(__file__).resolve().parents[1]
 REPO = SCRIPTS.parent
 MARKER = "CO1_SCRIPT"
-RCRUX_TAG = f"{MARKER}_v1.0.0"
+RCRUX_TAG = f"{MARKER}_v5.0.1"  # the marker's rcrux release 0
 N_SEQS = 6
 
 # Copies the input through, as the real build's outputs; DROP_LAST=1 leaves the last
@@ -100,7 +100,7 @@ def _build_repos(tmp_path: Path) -> None:
     # A tronko checkout holding the scripts, committed, so its HEAD is the sha.
     tronko = tmp_path / "tronko"
     (tronko / "scripts").mkdir(parents=True)
-    for name in ("release_tronko.sh", "tronko_release.py", "lineage_taxids.py", "rcrux_primers.py", "settings_id.py", "tronko_build.conf"):
+    for name in ("release_tronko.sh", "tronko_release.py", "lineage_taxids.py", "rcrux_primers.py", "settings_id.py", "rcrux_number.py", "tronko_build.conf"):
         shutil.copy2(SCRIPTS / name, tronko / "scripts" / name)
     (tronko / "lib").mkdir()
     shutil.copy2(REPO / "lib" / "tronko-db.sh", tronko / "lib" / "tronko-db.sh")
@@ -157,7 +157,7 @@ def run(env, *extra: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             "bash", str(env["tronko"] / "scripts" / "release_tronko.sh"),
-            "--marker", MARKER, "--rcrux-tag", RCRUX_TAG,
+            "--marker", MARKER, "--rcrux-tag", RCRUX_TAG, "--rcrux-tags", RCRUX_TAG,
             "--tronko-checkout", str(env["checkout"]), "--rcrux-repo", str(env["origin"]),
             "--work", str(env["tmp"] / "work"), "--threads", "2", *extra,
             "--set", "ASSIGNMENT_CHECK_READS_PER_QUERY=0",

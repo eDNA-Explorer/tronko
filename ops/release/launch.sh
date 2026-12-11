@@ -18,7 +18,7 @@
 #   launch.sh delete NAME    delete a VM and its disk
 #
 # OPTIONS are scripts/release_tronko.sh's (--set KEY=VALUE, --sp-threshold,
-# --tronko-version, ...) and are checked here before anything is created. The primers
+# --replace, ...) and are checked here before anything is created. The primers
 # (for the assignment check) are read from the rcrux release; the two primer
 # options give them for a release that records none, or replace them. --config,
 # --steps, --work and --tronko-checkout do not apply to a VM.
@@ -46,9 +46,7 @@
 # without one is on the DVC remote and nowhere QC looks. --no-refdb launches
 # without it, for a build that is not for QC; a row needs the copy above, so
 # --no-upload goes with --no-refdb. The row is a PrimerVersion, named by the
-# release's version, with step "tronko_running". The version is
-# --tronko-version, or the one publish would choose: the marker's next under
-# the tronko of --ref, after its tags and the version main's pointer carries.
+# release's version, with step "tronko_running".
 # The Primer is --primer-id, or the one whose rcruxMarker or
 # id is the marker; --new-primer creates it when RefDB has none. "wait" sets the
 # step to "tronko_published" once the PR is open and the copy to Google Cloud
@@ -62,6 +60,11 @@
 # REFDB_API_URL and REFDB_API_KEY, or the refdb-api-url/key secrets of
 # REFDB_STAGE (prod unless it is set to staging: a release is copied to the one
 # drop-off bucket there is, which feeds prod).
+#
+# The release's version is worked out here, before the build, and publish is
+# told it: the VERSION of the tronko of --ref, then the number of the rcrux
+# release (scripts/rcrux_number.py has the rule). A version already released is
+# not built again. --replace is for a marker main already has a release of.
 #
 # Needs gcloud, openstack, gh, git, jq, openssl and python3; the js2-worker service account key at
 # ~/.rcrux/gcs-key.json (it reads the Jetstream credentials); and
@@ -270,13 +273,6 @@ if [ "$ANY_CHECKOUT" = 0 ]; then
             "would get this one; pull main, or pass --any-checkout to launch with it as it is"
     done
 fi
-# Publish refuses a marker main already has without --replace; say so before the build, not after.
-case " ${ARGS[*]} " in
-    *" --replace "*) ;;
-    *) ! gh api "repos/eDNA-Explorer/tronko/contents/databases/$MARKER/tronko.dvc" > /dev/null 2>&1 \
-        || die "main already has a tronko release of $MARKER; pass --replace to publish the next version" ;;
-esac
-
 # The rcrux tag, read here with your GitHub access so the VM needs none: its
 # commit, the marker's curated.dvc (the hash of the inputs), data.dvc (the
 # taxdump's) and the remote's settings.
@@ -297,41 +293,40 @@ fi
 # The commit behind a branch, a tag or a short SHA; the image is tagged with it.
 SHA="$(gh api "repos/eDNA-Explorer/tronko/commits/$REF" --jq .sha 2> /dev/null)" || die "no tronko commit $REF"
 
-# One tronko on one rcrux release with one set of settings builds one model, and publish
-# refuses the second: say so before the build, not after.
-SETTINGS_ID="$("$HERE/../../scripts/release_tronko.sh" "${ARGS[@]}" --print-config | python3 "$HERE/../../scripts/settings_id.py")"
 tronko_file() { gh api "repos/eDNA-Explorer/tronko/contents/$1?ref=$2" -H "Accept: application/vnd.github.raw" 2> /dev/null || true; }
 CODE="$(tronko_file VERSION "$SHA")"
-# The row is named before the build, so the version is chosen here, the way publish
-# chooses it: the marker's next under tronko $CODE, after its tags and the version
-# main's pointer carries (merged, tag pending). Publish gets it as --tronko-version.
-if [ "$REFDB" = 1 ] && [ -z "$TRONKO_VERSION" ]; then
-    [[ "$CODE" =~ ^[0-9]+\.[0-9]+$ ]] \
-        || die "tronko $REF has no VERSION like 1.2 to name the release for; give --tronko-version, or --no-refdb"
-    # No tags is an empty answer, so a failure here is GitHub out of reach: no guessing.
-    TAGS="$(gh api --paginate "repos/eDNA-Explorer/tronko/git/matching-refs/tags/${MARKER}_tronko_v$CODE." --jq '.[].ref' 2> /dev/null)" \
-        || die "could not read $MARKER's release tags from GitHub to name the release; give --tronko-version, or --no-refdb"
-    LAST=-1 PATCH="^v${CODE//./\\.}\\.([0-9]+)\$"
-    while read -r NAME; do
-        NAME="${NAME#"refs/tags/${MARKER}_tronko_"}"
-        if [[ "$NAME" =~ $PATCH ]] && [ "$((10#${BASH_REMATCH[1]}))" -gt "$LAST" ]; then LAST="$((10#${BASH_REMATCH[1]}))"; fi
-    done < <(
-        echo "$TAGS"
-        tronko_file "databases/$MARKER/tronko.dvc" main | sed -n 's/^ *tronko_release_version: *//p'
-    )
-    TRONKO_VERSION="v$CODE.$((LAST + 1))"
-    ARGS+=(--tronko-version "$TRONKO_VERSION")
-    echo "this release is $MARKER $TRONKO_VERSION"
-fi
-# These settings are this checkout's; another tronko's may differ, and publish checks them.
-[ "$CODE" = "$(cat "$HERE/../../VERSION")" ] || CODE=
-[ -n "$CODE" ] || echo "this checkout is not the tronko of $REF, so only publish checks for a model already built" >&2
-[ -z "$CODE" ] || for TAG in $(gh api "repos/eDNA-Explorer/tronko/git/matching-refs/tags/${MARKER}_tronko_v$CODE." --jq '.[].ref' 2> /dev/null | sed 's#^refs/tags/##'); do
-    POINTER="$(tronko_file "databases/$MARKER/tronko.dvc" "$TAG")"
-    if grep -q "rcrux_tag: $RCRUX_TAG\$" <<< "$POINTER" && grep -q "settings: $SETTINGS_ID\$" <<< "$POINTER"; then
-        die "$TAG was already built by tronko $CODE from $RCRUX_TAG with these settings; a rebuild would be the same model"
-    fi
-done
+[[ "$CODE" =~ ^[0-9]+\.[0-9]+$ ]] || die "tronko $REF has no VERSION like 1.2 to name the release for"
+# The image's publish must know --rcrux-tags, or the build ends at "unknown option".
+gh api "repos/eDNA-Explorer/tronko/contents/scripts/rcrux_number.py?ref=$SHA" > /dev/null 2>&1 \
+    || die "the tronko of $REF is from before releases were numbered by rcrux release (it has no scripts/rcrux_number.py); launch a later --ref"
+# The release is named here, before the build: the RefDB row carries the name and
+# publish is told it (scripts/rcrux_number.py), with the marker's rcrux tags to write
+# the table from. No tags and no table (404) are answers; any other failure is GitHub
+# out of reach: no guessing.
+RCRUX_TAGS="$(gh api --paginate "repos/eDNA-Explorer/rcrux-py/git/matching-refs/tags/${MARKER}_v" --jq '.[].ref' 2> /dev/null)" \
+    || die "could not read $MARKER's rcrux tags from GitHub to name the release"
+RCRUX_TAGS="$(sed 's#^refs/tags/##' <<< "$RCRUX_TAGS" | paste -sd, -)"
+TABLE="$(gh api "repos/eDNA-Explorer/tronko/contents/databases/$MARKER/rcrux_releases.tsv?ref=main" -H "Accept: application/vnd.github.raw" 2>&1)" \
+    || { [[ "$TABLE" == *"(HTTP 404)"* ]] && TABLE=""; } \
+    || die "could not read main's databases/$MARKER/rcrux_releases.tsv from GitHub to name the release"
+CHOSEN="$(python3 "$HERE/../../scripts/rcrux_number.py" --marker "$MARKER" --rcrux-tag "$RCRUX_TAG" --code "$CODE" \
+    --table <(printf '%s\n' "$TABLE") --tags "$RCRUX_TAGS" ${TRONKO_VERSION:+--tronko-version "$TRONKO_VERSION"})" || exit 1
+[ -n "$TRONKO_VERSION" ] || ARGS+=(--tronko-version "${CHOSEN% *}")
+TRONKO_VERSION="${CHOSEN% *}"
+ARGS+=(--rcrux-tags "$RCRUX_TAGS")
+echo "this release is $MARKER $TRONKO_VERSION (rcrux release ${CHOSEN#* } of this marker)"
+# A version is released once, and publish refuses the second: say so before the build,
+# not after. It is taken by its tag, or by main's pointer (merged, its tag still to come).
+MAINS="$(tronko_file "databases/$MARKER/tronko.dvc" main)"
+TAKEN="$(tronko_file "databases/$MARKER/tronko.dvc" "${MARKER}_tronko_$TRONKO_VERSION")"
+! grep -q "tronko_release_version: $TRONKO_VERSION\$" <<< "$MAINS" || TAKEN="${TAKEN:-$MAINS}"
+[ -z "$TAKEN" ] || die "$MARKER tronko $TRONKO_VERSION is released already, built from $(sed -n 's/^ *rcrux_tag: *//p' <<< "$TAKEN");" \
+    "one tronko code version on one rcrux release is one release, so a settings change needs a new tronko VERSION"
+# Publish refuses a marker main already has without --replace; say so before the build, not after.
+case " ${ARGS[*]} " in
+    *" --replace "*) ;;
+    *) [ -z "$MAINS" ] || die "main already has a tronko release of $MARKER; pass --replace to put $TRONKO_VERSION in its place" ;;
+esac
 : "${AWS_ACCESS_KEY_ID:?set the Jetstream S3 keys}" "${AWS_SECRET_ACCESS_KEY:?set the Jetstream S3 keys}"
 IMAGE="$REGISTRY/tronko-release:$SHA"
 REGISTRY_TOKEN="$(gcloud auth print-access-token)"  # js2-worker's, to pull the image; lasts an hour

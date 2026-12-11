@@ -19,10 +19,11 @@ storage on both sides:
             tronko.dvc on a publish branch.
             The version is vX.Y.Z: X.Y is the version of the tronko code
             that built the tree (the VERSION file, which the build records
-            in its settings), the same for every marker, and Z counts this
-            marker's releases under it (0 for the first). It is stamped into
-            tronko.dvc as meta.tronko_release_version, beside the rcrux tag
-            the build came from.
+            in its settings), the same for every marker, and Z is the number
+            of the rcrux release it was built from (rcrux_number.py has the
+            rule). It is stamped into tronko.dvc as
+            meta.tronko_release_version, beside the rcrux tag the build came
+            from.
 4. tag      Automatic: when the branch merges, the tronko repository's "Tag
             tronko releases" workflow tags {marker}_tronko_v{version} there.
             `tag` does the same by hand, for a merge the workflow did not tag.
@@ -32,7 +33,7 @@ Usage:
     python tronko_release.py publish --marker MARKER --build-dir DIR --inputs DIR/inputs.json \
         --build-log build.log --build-params params.json --tronko-checkout PATH \
         --tronko-sha <commit that built the tree, or set TRONKO_REF> \
-        [--tronko-version v1.2.1]
+        [--rcrux-tags TAG,TAG,...] [--tronko-version v1.2.1] [--replace]
     python tronko_release.py tag --marker MARKER [--tronko-version v1.0.0] [--tronko-checkout PATH]
     python tronko_release.py add-lineage-taxids --marker MARKER --tronko-checkout PATH --work DIR
 
@@ -58,6 +59,7 @@ from pathlib import Path
 
 import yaml
 from lineage_taxids import TAXDUMP_FILES, TAXONOMY_RANKS, lineage_taxids_name, write_lineage_taxids
+from rcrux_number import TABLE_NAME, number_release, read_table, release_version, table_text
 from settings_id import settings_id
 
 SCHEMA_VERSION = "1.0"
@@ -178,8 +180,8 @@ def tronko_tag(marker: str, version: str) -> str:
     return f"{marker}_tronko_{check_version(version)}"
 
 
-# Versions are chosen the way rcrux-py's `rcrux release` chooses them: named for
-# the code that built the release. The chosen one is stamped into tronko.dvc as
+# A version names the code that built the release and the rcrux release it was
+# built from (rcrux_number.py). It is stamped into tronko.dvc as
 # meta.tronko_release_version so the merge can be tagged from git alone.
 META_KEY = "tronko_release_version"
 
@@ -188,14 +190,6 @@ def tronko_versions(tags: list[str], marker: str) -> list[str]:
     """This marker's tronko release versions among ``tags``, exact names only."""
     pattern = re.compile(rf"{re.escape(marker)}_tronko_(v\d+\.\d+\.\d+)")
     return [m.group(1) for t in tags if (m := pattern.fullmatch(t))]
-
-
-def next_version(existing: list[str], code: str) -> str:
-    """This marker's next release under tronko code version ``code`` (``X.Y``): vX.Y.0, then vX.Y.1."""
-    if not re.fullmatch(r"\d+\.\d+", code):
-        raise ValueError(f"tronko code version must look like 1.2, got {code!r}")
-    patches = [int(v.rsplit(".", 1)[1]) for v in existing if v.startswith(f"v{code}.")]
-    return f"v{code}.{max(patches) + 1 if patches else 0}"
 
 
 def known_tags(repo: Path) -> list[str]:
@@ -226,32 +220,12 @@ def stamp_pointer(pointer: Path, version: str, **extra: str) -> None:
     pointer.write_text(yaml.safe_dump(data, sort_keys=False))
 
 
-def choose_version(
-    checkout: Path, marker: str, requested: str | None, code: str, base: str = "HEAD"
-) -> str:
-    """The marker's next version under tronko code version ``code`` (``X.Y``).
-
-    A requested version must be free and carry that code version. A version
-    stamped in ``base``'s tronko.dvc but not yet tagged (merged, tag pending)
-    counts too, so versions only increase.
-    """
-    tagged = tronko_versions(known_tags(checkout), marker)
-    if requested is not None:
-        check_version(requested)
-        if not requested.startswith(f"v{code}."):
-            raise ValueError(f"{requested} is not a v{code}.* version; tronko {code} built {marker}")
-        if requested in tagged:
-            raise ValueError(f"Tag {tronko_tag(marker, requested)} already exists")
-        return requested
-    on_base = subprocess.run(
-        ["git", "show", f"{base}:databases/{marker}/tronko.dvc"],
-        cwd=checkout,
-        capture_output=True,
-        text=True,
-        check=False,
+def file_at(repo: Path, ref: str, path: str) -> str:
+    """A file as ``ref`` has it; empty when it has none."""
+    result = subprocess.run(
+        ["git", "show", f"{ref}:{path}"], cwd=repo, capture_output=True, text=True, check=False
     )
-    pending = read_pointer_version(on_base.stdout) if on_base.returncode == 0 else None
-    return next_version(tagged + ([pending] if pending else []), code)
+    return result.stdout if result.returncode == 0 else ""
 
 
 # ---------------------------------------------------------------------------
@@ -910,12 +884,14 @@ def publish(
     dry_run: bool = False,
     tronko_sha: str | None = None,
     base_branch: str = "main",
+    rcrux_tags: list[str] | None = None,
 ) -> dict:
     """Track a finished build in the tronko repository's DVC and commit it on a branch.
 
     The branch starts from the latest ``origin/<base_branch>``, whatever the
-    checkout had checked out. The version is named for the tronko code
-    that built the tree, which the build settings record (``choose_version``).
+    checkout had checked out. The version is named by ``rcrux_number`` from
+    the base branch's rcrux_releases.tsv and ``rcrux_tags`` (the marker's
+    rcrux-py tags), and the commit carries the table when it gains rows.
     If any step after the branch is created fails, the checkout is put back as
     it was, so publish can simply be rerun.
     """
@@ -938,43 +914,51 @@ def publish(
     run(["git", "fetch", "origin", base_branch], cwd=repo)
     base = f"origin/{base_branch}"
     marker_path = f"databases/{marker}"
-    already_released = run(
-        ["git", "ls-tree", "--name-only", base, f"{marker_path}/tronko.dvc"], cwd=repo
-    )
-    if already_released and not replace:
+    pointer_path = f"{marker_path}/tronko.dvc"
+    code = params["tronko_code_version"]
+    rcrux_tag = inputs["rcrux_tag"]
+    table = read_table(file_at(repo, base, f"{marker_path}/{TABLE_NAME}"))
+    number, rows = number_release(table, rcrux_tags or [], marker, rcrux_tag)
+    version = release_version(code, number, version, marker, rcrux_tag)
+    # One tronko on one rcrux release is one version, so it is released once: the same
+    # settings would be the same model, and other settings have no version to take.
+    settings = settings_id([f"{k}={v}" for k, v in params["settings"].items()])
+    run(["git", "fetch", "--force", "--tags", "origin"], cwd=repo)
+    releases = [
+        (tronko_tag(marker, earlier), earlier, file_at(repo, tronko_tag(marker, earlier), pointer_path))
+        for earlier in tronko_versions(known_tags(repo), marker)
+    ]
+    # The base branch's release counts too: merged, its tag may be still to come.
+    base_pointer = file_at(repo, base, pointer_path)
+    on_base = read_pointer_version(base_pointer) if base_pointer else None
+    if on_base:
+        releases.append((f"{base}'s {marker} tronko {on_base}", on_base, base_pointer))
+    for name, earlier, pointer in releases:
+        if not earlier.startswith(f"v{code}."):
+            continue
+        meta = (yaml.safe_load(pointer) or {}).get("meta") or {}
+        if meta.get("rcrux_tag") == rcrux_tag:
+            raise ValueError(
+                f"{name} was already built by tronko {code} from {rcrux_tag} with these settings; "
+                "a rebuild would be the same model"
+                if meta.get("settings") == settings
+                else f"{name} is tronko {code} on {rcrux_tag} with other settings; one tronko "
+                "code version on one rcrux release is one release, so a settings change needs a "
+                "new tronko VERSION"
+            )
+        if earlier == version:
+            raise ValueError(f"{name} already exists, built from {meta.get('rcrux_tag')}")
+    if base_pointer and not replace:
         raise ValueError(
-            f"{base} already has a tronko release of {marker}; pass --replace to publish "
-            "the next version"
+            f"{base} already has a tronko release of {marker}{f' ({on_base})' if on_base else ''}; "
+            f"pass --replace to put {version} in its place"
         )
     previous = None
-    if already_released:
+    if base_pointer:
         from dvc.api import DVCFileSystem
 
         with DVCFileSystem(str(repo), rev=base).open(f"{marker_path}/tronko/{METADATA_FILENAME}") as handle:
             previous = json.load(handle)
-    version = choose_version(repo, marker, version, params["tronko_code_version"], base)
-    # One tronko on one rcrux release with one set of settings builds one model, so it
-    # is released once: a marker's Z counts what it was built from under that tronko.
-    code = params["tronko_code_version"]
-    settings = settings_id([f"{k}={v}" for k, v in params["settings"].items()])
-    built_from = (inputs["rcrux_tag"], settings)
-    run(["git", "fetch", "--force", "--tags", "origin"], cwd=repo)
-    for earlier in tronko_versions(known_tags(repo), marker):
-        tag = tronko_tag(marker, earlier)
-        shown = subprocess.run(
-            ["git", "show", f"{tag}:{marker_path}/tronko.dvc"],
-            cwd=repo, capture_output=True, text=True, check=False,
-        )  # fmt: skip
-        meta = (yaml.safe_load(shown.stdout) or {}).get("meta") if shown.returncode == 0 else None
-        if (
-            earlier.startswith(f"v{code}.")
-            and isinstance(meta, dict)
-            and (meta.get("rcrux_tag"), meta.get("settings")) == built_from
-        ):
-            raise ValueError(
-                f"{tag} was already built by tronko {code} from {inputs['rcrux_tag']} with "
-                "these settings; a rebuild would be the same model"
-            )
     metadata = build_metadata(
         marker,
         version,
@@ -1006,6 +990,9 @@ def publish(
         if dest.exists():
             shutil.rmtree(dest)
         dest.mkdir(parents=True)
+        if rows != table:
+            (repo / marker_path / TABLE_NAME).write_text(table_text(rows))
+            run(["git", "add", f"{marker_path}/{TABLE_NAME}"], cwd=repo)
         for name in published_files(build_dir, marker):
             shutil.copy2(build_dir / name, dest / name)
         shutil.copy2(build_log, dest / BUILD_LOG_FILENAME)
@@ -1022,7 +1009,7 @@ def publish(
             target = f"{marker_path}/{name}"
             run(["dvc", "add", target], cwd=repo)
             stamp_pointer(
-                repo / f"{target}.dvc", version, rcrux_tag=inputs["rcrux_tag"], settings=settings
+                repo / f"{target}.dvc", version, rcrux_tag=rcrux_tag, settings=settings
             )
             push_release(repo, target)
             run(["git", "add", f"{target}.dvc"], cwd=repo)
@@ -1032,7 +1019,7 @@ def publish(
                 "git",
                 "commit",
                 "-m",
-                f"Publish {marker} tronko {version} built from {inputs['rcrux_tag']}",
+                f"Publish {marker} tronko {version} built from {rcrux_tag}",
                 "-m",
                 report,
             ],
@@ -1136,8 +1123,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_pub.add_argument(
         "--tronko-version",
-        help="It must carry the tronko code version that built the tree (tronko 1.2 -> "
-        "v1.2.*). Default: this marker's next under that version",
+        help="Names a release built from an rcrux release before v5, which has no number. "
+        "Otherwise not needed, and refused unless it is the version publish gives: the tronko "
+        "code version that built the tree, then the rcrux release's number (v1.2.3)",
+    )
+    p_pub.add_argument(
+        "--rcrux-tags",
+        help="Every rcrux-py tag of the marker, comma-separated. Needed when the base branch's "
+        f"{TABLE_NAME} has no row for the rcrux release (ops/release/launch.sh gives them)",
     )
     p_pub.add_argument(
         "--tronko-sha",
@@ -1150,7 +1143,12 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="A clean tronko checkout to commit the release on (not the one running this)",
     )
-    p_pub.add_argument("--replace", action="store_true", help="Replace an earlier tronko/")
+    p_pub.add_argument(
+        "--replace",
+        action="store_true",
+        help="The base branch has a release of the marker, from another rcrux release or "
+        "tronko code version: put this one in its place",
+    )
     p_pub.add_argument("--push-branch", action="store_true")
     p_pub.add_argument("--dry-run", action="store_true")
 
@@ -1203,6 +1201,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.dry_run,
                 args.tronko_sha,
                 args.base_branch,
+                args.rcrux_tags.split(",") if args.rcrux_tags else None,
             )
             if not args.dry_run:
                 print(
