@@ -62,17 +62,9 @@
 # drop-off bucket there is, which feeds prod).
 #
 # The release's version is worked out here, before the build, and publish is
-# told it. It is vX.Y.Z: X.Y is the VERSION of the tronko of --ref and Z the
-# number of the rcrux release, the same under every tronko (rcrux v5.0.1, v5.1.1
-# and v5.2.1 as 0, 1 and 2: tronko 2.0 on v5.1.1 is v2.0.1, tronko 3.0 on v5.2.1
-# is v3.0.2). The number comes from main's databases/<marker>/rcrux_releases.tsv;
-# an rcrux release with no row there gets one from the marker's rcrux-py tags
-# (scripts/rcrux_number.py), which publish is handed and writes into the table
-# in the release commit. So one tronko on one rcrux release is one version: it
-# is built once, and other settings for it need a new tronko VERSION. An rcrux
-# release before v5 has no number: --tronko-version names its tronko release,
-# and is otherwise not needed (it is refused unless it is the version above).
-# --replace is for a marker main already has a release of.
+# told it: the VERSION of the tronko of --ref, then the number of the rcrux
+# release (scripts/rcrux_number.py has the rule). A version already released is
+# not built again. --replace is for a marker main already has a release of.
 #
 # Needs gcloud, openstack, gh, git, jq, openssl and python3; the js2-worker service account key at
 # ~/.rcrux/gcs-key.json (it reads the Jetstream credentials); and
@@ -301,15 +293,16 @@ fi
 # The commit behind a branch, a tag or a short SHA; the image is tagged with it.
 SHA="$(gh api "repos/eDNA-Explorer/tronko/commits/$REF" --jq .sha 2> /dev/null)" || die "no tronko commit $REF"
 
-SETTINGS_ID="$("$HERE/../../scripts/release_tronko.sh" "${ARGS[@]}" --print-config | python3 "$HERE/../../scripts/settings_id.py")"
 tronko_file() { gh api "repos/eDNA-Explorer/tronko/contents/$1?ref=$2" -H "Accept: application/vnd.github.raw" 2> /dev/null || true; }
 CODE="$(tronko_file VERSION "$SHA")"
 [[ "$CODE" =~ ^[0-9]+\.[0-9]+$ ]] || die "tronko $REF has no VERSION like 1.2 to name the release for"
+# The image's publish must know --rcrux-tags, or the build ends at "unknown option".
+gh api "repos/eDNA-Explorer/tronko/contents/scripts/rcrux_number.py?ref=$SHA" > /dev/null 2>&1 \
+    || die "the tronko of $REF is from before releases were numbered by rcrux release (it has no scripts/rcrux_number.py); launch a later --ref"
 # The release is named here, before the build: the RefDB row carries the name and
-# publish is told it. It is tronko $CODE on the number of the rcrux release, which
-# main's table gives, or the marker's rcrux tags for a release the table does not have
-# yet (scripts/rcrux_number.py). Publish gets the tags too, to write the table. No tags
-# and no table (404) are answers; any other failure is GitHub out of reach: no guessing.
+# publish is told it (scripts/rcrux_number.py), with the marker's rcrux tags to write
+# the table from. No tags and no table (404) are answers; any other failure is GitHub
+# out of reach: no guessing.
 RCRUX_TAGS="$(gh api --paginate "repos/eDNA-Explorer/rcrux-py/git/matching-refs/tags/${MARKER}_v" --jq '.[].ref' 2> /dev/null)" \
     || die "could not read $MARKER's rcrux tags from GitHub to name the release"
 RCRUX_TAGS="$(sed 's#^refs/tags/##' <<< "$RCRUX_TAGS" | paste -sd, -)"
@@ -318,27 +311,17 @@ TABLE="$(gh api "repos/eDNA-Explorer/tronko/contents/databases/$MARKER/rcrux_rel
     || die "could not read main's databases/$MARKER/rcrux_releases.tsv from GitHub to name the release"
 CHOSEN="$(python3 "$HERE/../../scripts/rcrux_number.py" --marker "$MARKER" --rcrux-tag "$RCRUX_TAG" --code "$CODE" \
     --table <(printf '%s\n' "$TABLE") --tags "$RCRUX_TAGS" ${TRONKO_VERSION:+--tronko-version "$TRONKO_VERSION"})" || exit 1
-[ -n "$TRONKO_VERSION" ] || ARGS+=(--tronko-version "${CHOSEN%% *}")
-TRONKO_VERSION="${CHOSEN%% *}"
+[ -n "$TRONKO_VERSION" ] || ARGS+=(--tronko-version "${CHOSEN% *}")
+TRONKO_VERSION="${CHOSEN% *}"
 ARGS+=(--rcrux-tags "$RCRUX_TAGS")
-case "$CHOSEN" in
-    *" "*) echo "this release is $MARKER $TRONKO_VERSION (rcrux release ${CHOSEN#* } of this marker)" ;;
-    *) echo "this release is $MARKER $TRONKO_VERSION ($RCRUX_TAG has no rcrux release number)" ;;
-esac
-# One tronko on one rcrux release is one version, so it is built once, and publish
-# refuses the second: say so before the build, not after. The first is the version's
-# tag, or main's pointer (merged, its tag still to come).
+echo "this release is $MARKER $TRONKO_VERSION (rcrux release ${CHOSEN#* } of this marker)"
+# A version is released once, and publish refuses the second: say so before the build,
+# not after. It is taken by its tag, or by main's pointer (merged, its tag still to come).
 MAINS="$(tronko_file "databases/$MARKER/tronko.dvc" main)"
-# These settings are this checkout's; another tronko's may differ, and publish checks them.
-[ "$CODE" = "$(cat "$HERE/../../VERSION")" ] || CODE=
-[ -n "$CODE" ] || echo "this checkout is not the tronko of $REF, so only publish checks for a model already built" >&2
-[ -z "$CODE" ] || for POINTER in "$(tronko_file "databases/$MARKER/tronko.dvc" "${MARKER}_tronko_$TRONKO_VERSION")" "$MAINS"; do
-    grep -q "tronko_release_version: $TRONKO_VERSION\$" <<< "$POINTER" && grep -q "rcrux_tag: $RCRUX_TAG\$" <<< "$POINTER" || continue
-    ! grep -q "settings: $SETTINGS_ID\$" <<< "$POINTER" \
-        || die "${MARKER}_tronko_$TRONKO_VERSION was already built by tronko $CODE from $RCRUX_TAG with these settings; a rebuild would be the same model"
-    die "${MARKER}_tronko_$TRONKO_VERSION is tronko $CODE on $RCRUX_TAG with other settings. The last number of a version" \
-        "names the rcrux release, so a settings change needs a new tronko code version (VERSION)"
-done
+TAKEN="$(tronko_file "databases/$MARKER/tronko.dvc" "${MARKER}_tronko_$TRONKO_VERSION")"
+! grep -q "tronko_release_version: $TRONKO_VERSION\$" <<< "$MAINS" || TAKEN="${TAKEN:-$MAINS}"
+[ -z "$TAKEN" ] || die "$MARKER tronko $TRONKO_VERSION is released already, built from $(sed -n 's/^ *rcrux_tag: *//p' <<< "$TAKEN");" \
+    "one tronko code version on one rcrux release is one release, so a settings change needs a new tronko VERSION"
 # Publish refuses a marker main already has without --replace; say so before the build, not after.
 case " ${ARGS[*]} " in
     *" --replace "*) ;;

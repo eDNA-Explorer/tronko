@@ -22,8 +22,8 @@ and the marker's rcrux-py tags:
     rcrux_number.py --marker M --rcrux-tag M_v5.1.1 --code 2.0 --table FILE \
         --tags M_v5.0.1,M_v5.1.1 [--tronko-version v2.0.1]
 
-prints the version and the number ("v2.0.1 1"), or the version alone for an
-rcrux release without a number.
+prints the version and the number ("v2.0.1 1"; "none" for an rcrux release
+without a number).
 """
 
 import argparse
@@ -78,8 +78,6 @@ def number_release(
 
 def release_version(code: str, number: int | None, requested: str | None, marker: str, rcrux_tag: str) -> str:
     """vX.Y.Z for tronko code ``code`` (X.Y) on rcrux release ``number``; a requested version must be it."""
-    if not re.fullmatch(r"\d+\.\d+", code):
-        raise ValueError(f"tronko code version must look like 1.2, got {code!r}")
     if requested is not None and not requested.startswith(f"v{code}."):
         raise ValueError(f"{requested} is not a v{code}.* version; tronko {code} built {marker}")
     if number is None:
@@ -114,4 +112,4 @@ if __name__ == "__main__":
         chosen = release_version(args.code, number, args.tronko_version, args.marker, args.rcrux_tag)
     except ValueError as error:
         sys.exit(f"error: {error}")
-    print(chosen if number is None else f"{chosen} {number}")
+    print(chosen, "none" if number is None else number)

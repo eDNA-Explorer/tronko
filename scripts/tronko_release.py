@@ -20,10 +20,8 @@ storage on both sides:
             The version is vX.Y.Z: X.Y is the version of the tronko code
             that built the tree (the VERSION file, which the build records
             in its settings), the same for every marker, and Z is the number
-            of the rcrux release it was built from, the same under every
-            tronko code version (rcrux_number.py). The numbers are kept in
-            databases/{marker}/rcrux_releases.tsv, which this commit updates.
-            The version is stamped into tronko.dvc as
+            of the rcrux release it was built from (rcrux_number.py has the
+            rule). It is stamped into tronko.dvc as
             meta.tronko_release_version, beside the rcrux tag the build came
             from.
 4. tag      Automatic: when the branch merges, the tronko repository's "Tag
@@ -891,13 +889,9 @@ def publish(
     """Track a finished build in the tronko repository's DVC and commit it on a branch.
 
     The branch starts from the latest ``origin/<base_branch>``, whatever the
-    checkout had checked out. The version is vX.Y.Z: X.Y the tronko code that
-    built the tree, which the build settings record, and Z the number the
-    base branch's rcrux_releases.tsv gives the rcrux release. A release with
-    no row there gets one from ``rcrux_tags``, the marker's rcrux-py tags
-    (``rcrux_number.number_release``), and the commit carries the new table.
-    A ``version`` given must be that one; it names the release only when the
-    rcrux release has no number (one before v5).
+    checkout had checked out. The version is named by ``rcrux_number`` from
+    the base branch's rcrux_releases.tsv and ``rcrux_tags`` (the marker's
+    rcrux-py tags), and the commit carries the table when it gains rows.
     If any step after the branch is created fails, the checkout is put back as
     it was, so publish can simply be rerun.
     """
@@ -926,9 +920,8 @@ def publish(
     table = read_table(file_at(repo, base, f"{marker_path}/{TABLE_NAME}"))
     number, rows = number_release(table, rcrux_tags or [], marker, rcrux_tag)
     version = release_version(code, number, version, marker, rcrux_tag)
-    # One tronko on one rcrux release with one set of settings builds one model, so it
-    # is released once. And Z names the rcrux release, so one tronko on one rcrux
-    # release is one version: other settings cannot be released beside it.
+    # One tronko on one rcrux release is one version, so it is released once: the same
+    # settings would be the same model, and other settings have no version to take.
     settings = settings_id([f"{k}={v}" for k, v in params["settings"].items()])
     run(["git", "fetch", "--force", "--tags", "origin"], cwd=repo)
     releases = [
@@ -944,17 +937,14 @@ def publish(
         if not earlier.startswith(f"v{code}."):
             continue
         meta = (yaml.safe_load(pointer) or {}).get("meta") or {}
-        if (meta.get("rcrux_tag"), meta.get("settings")) == (rcrux_tag, settings):
+        if meta.get("rcrux_tag") == rcrux_tag:
             raise ValueError(
-                f"{name} was already built by tronko {code} from {rcrux_tag} with "
-                "these settings; a rebuild would be the same model"
-            )
-        if earlier == version and meta.get("rcrux_tag") == rcrux_tag:
-            raise ValueError(
-                f"{name} is tronko {code} on {rcrux_tag} with other settings. The last number "
-                "of a version names the rcrux release, so the same tronko code on the same "
-                "rcrux release is one version: a settings change needs a new tronko code "
-                "version (VERSION)"
+                f"{name} was already built by tronko {code} from {rcrux_tag} with these settings; "
+                "a rebuild would be the same model"
+                if meta.get("settings") == settings
+                else f"{name} is tronko {code} on {rcrux_tag} with other settings; one tronko "
+                "code version on one rcrux release is one release, so a settings change needs a "
+                "new tronko VERSION"
             )
         if earlier == version:
             raise ValueError(f"{name} already exists, built from {meta.get('rcrux_tag')}")

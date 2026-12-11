@@ -17,14 +17,8 @@
 #            the tree.
 #   publish  tronko_release.py publish: dvc push -r tronko, commit on a publish
 #            branch of a second tronko checkout; merging it tags
-#            <marker>_tronko_<version> in the tronko repository. The version
-#            is vX.Y.Z: X.Y this tronko's VERSION, Z the number of the rcrux
-#            release (scripts/rcrux_number.py). --rcrux-tags gives the
-#            marker's rcrux-py tags, which number an rcrux release that
-#            databases/<marker>/rcrux_releases.tsv has no row for;
-#            --tronko-version names a release built from an rcrux release
-#            before v5, which has no number; --replace is for a marker main
-#            already has a release of.
+#            <marker>_tronko_<version> in the tronko repository
+#            (scripts/rcrux_number.py says how the version is named)
 #
 # Settings come from scripts/tronko_build.conf, then
 # scripts/tronko_build.d/<marker>.conf if it exists, then each --config FILE

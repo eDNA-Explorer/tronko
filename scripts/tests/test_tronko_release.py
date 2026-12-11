@@ -501,6 +501,35 @@ def test_an_rcrux_release_before_v5_needs_the_version_given(tmp_path, rcrux_repo
     assert not (checkout / "databases" / MARKER / "rcrux_releases.tsv").exists()
 
 
+def _released(checkout: Path, version: str) -> None:
+    """Merge the publish branch into the checkout's main and tag it."""
+    git(checkout, "checkout", "-q", "main")
+    git(checkout, "merge", "-q", "--no-ff", "-m", "merge", f"publish/{MARKER}-tronko-{version}")
+    git(checkout, "tag", f"{MARKER}_tronko_{version}")
+
+
+def test_publish_refuses_a_version_whose_tag_is_another_rcrux_releases(tmp_path, rcrux_repo):
+    inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
+    old = tmp_path / "old_inputs.json"
+    old.write_text(json.dumps(json.loads(inputs.read_text()) | {"rcrux_tag": f"{MARKER}_v4.2.0"}))
+    publish(MARKER, build, old, log, write_params(tmp_path), "v1.0.0", checkout)  # named by hand
+    _released(checkout, "v1.0.0")
+    with pytest.raises(ValueError, match=f"{MARKER}_tronko_v1.0.0 already exists, built from {MARKER}_v4.2.0"):
+        publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
+
+
+def test_an_rcrux_release_before_v5_is_released_once_under_a_tronko_too(tmp_path, rcrux_repo):
+    """Another version given by hand is not a way to release it twice."""
+    inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
+    inputs.write_text(json.dumps(json.loads(inputs.read_text()) | {"rcrux_tag": f"{MARKER}_v4.2.0"}))
+    publish(MARKER, build, inputs, log, write_params(tmp_path), "v1.0.7", checkout)
+    _released(checkout, "v1.0.7")
+    with pytest.raises(ValueError, match="v1.0.7 was already built by tronko 1.0"):
+        publish(MARKER, build, inputs, log, write_params(tmp_path), "v1.0.8", checkout)
+    with pytest.raises(ValueError, match="v1.0.7 is tronko 1.0 on .* other settings"):
+        publish(MARKER, build, inputs, log, write_params(tmp_path, "0.2"), "v1.0.8", checkout)
+
+
 def test_publish_refuses_a_model_this_tronko_already_built(tmp_path, rcrux_repo):
     inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
     publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
@@ -511,7 +540,7 @@ def test_publish_refuses_a_model_this_tronko_already_built(tmp_path, rcrux_repo)
     with pytest.raises(ValueError, match="v1.0.0 was already built by tronko 1.0 from"):
         publish(*again, write_params(tmp_path), None, checkout, replace=True)
     # Other settings would be the same version: one tronko on one rcrux release.
-    with pytest.raises(ValueError, match=r"_tronko_v1\.0\.0 is tronko 1\.0 on .* other settings.*\(VERSION\)"):
+    with pytest.raises(ValueError, match=r"_tronko_v1\.0\.0 is tronko 1\.0 on .* other settings.*new tronko VERSION"):
         publish(*again, write_params(tmp_path, "0.2"), None, checkout, replace=True)
     # A new tronko code version is another release of the same rcrux release.
     meta = publish(*again, write_params(tmp_path, "0.2", code="1.1"), None, checkout, replace=True)

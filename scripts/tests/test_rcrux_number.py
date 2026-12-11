@@ -77,8 +77,6 @@ def test_the_version_is_the_tronko_code_then_the_rcrux_releases_number():
         rn.release_version("3.0", 2, "v3.0.0", M, THIRD)
     with pytest.raises(ValueError, match="not a v3.0"):
         rn.release_version("3.0", 2, "v2.0.2", M, THIRD)
-    with pytest.raises(ValueError, match="must look like 1.2"):
-        rn.release_version("3.0.0", 2, None, M, THIRD)
 
 
 def test_a_release_without_a_number_is_named_only_by_hand():
@@ -93,6 +91,6 @@ def test_the_launcher_reads_the_version_and_the_number(tmp_path):
     command = [sys.executable, str(Path(rn.__file__)), "--marker", M, "--code", "2.0", "--table", str(table)]
     run = lambda *more: subprocess.run([*command, *more], capture_output=True, text=True)  # noqa: E731
     assert run("--rcrux-tag", SECOND, "--tags", f"{FIRST},{SECOND}").stdout == "v2.0.1 1\n"
-    assert run("--rcrux-tag", f"{M}_v4.0.0", "--tags", "", "--tronko-version", "v2.0.9").stdout == "v2.0.9\n"
+    assert run("--rcrux-tag", f"{M}_v4.0.0", "--tags", "", "--tronko-version", "v2.0.9").stdout == "v2.0.9 none\n"
     refused = run("--rcrux-tag", SECOND, "--tags", FIRST)
     assert refused.returncode == 1 and refused.stderr.startswith("error: ") and refused.stdout == ""

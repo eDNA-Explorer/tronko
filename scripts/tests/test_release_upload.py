@@ -14,7 +14,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -416,7 +415,7 @@ def test_launch_from_an_rcrux_release_before_v5_needs_the_version_given(tmp_path
     assert result.returncode == 1 and not user_data.exists()
 
     result, user_data = launch(tmp_path, key_file, *old, "--tronko-version", "v2.0.7")
-    assert f"this release is {MARKER} v2.0.7 ({MARKER}_v1.0.0 has no rcrux release number)" in result.stdout
+    assert f"this release is {MARKER} v2.0.7 (rcrux release none of this marker)" in result.stdout
     assert user_data.exists()
 
 
@@ -426,42 +425,40 @@ def test_launch_refuses_an_rcrux_tag_the_marker_does_not_have(tmp_path, key_file
     assert result.returncode == 1 and not user_data.exists()
 
 
-def test_launch_refuses_a_release_this_tronko_already_built(tmp_path, key_file):
-    """Before any VM: the same tronko code and rcrux release as a tagged release."""
-    shown = subprocess.run(
-        [str(REPO / "scripts" / "release_tronko.sh"), "--print-config"],
-        capture_output=True, text=True, check=True,
-    ).stdout  # fmt: skip
-    identity = subprocess.run(
-        [sys.executable, str(REPO / "scripts" / "settings_id.py")],
-        input=shown, capture_output=True, text=True, check=True,
-    ).stdout.strip()  # fmt: skip
-    pointer = rf"printf 'meta:\n  tronko_release_version: v2.0.0\n  rcrux_tag: {RCRUX_TAG}\n  settings: {identity}\n'"
+def test_launch_refuses_a_version_that_is_released_already(tmp_path, key_file):
+    """Before any VM: the version's tag exists, or main carries it with its tag still to come."""
+    pointer = rf"printf 'meta:\n  tronko_release_version: v2.0.0\n  rcrux_tag: {RCRUX_TAG}\n'"
     gh = f'case "$*" in *"/tronko.dvc?ref={MARKER}_tronko_v2.0.0"*) {pointer}; exit ;; esac\n' + STUBS["gh"]
 
     result, user_data = launch(tmp_path, key_file, stubs={"gh": gh})
-    assert f"{MARKER}_tronko_v2.0.0 was already built by tronko 2.0 from {RCRUX_TAG}" in result.stderr
+    assert f"{MARKER} tronko v2.0.0 is released already, built from {RCRUX_TAG};" in result.stderr
     assert not user_data.exists()  # no VM
-
-    # The VM has other CPUs than this machine: the thread count is not the model's.
-    result, user_data = launch(tmp_path, key_file, "--threads", "3", stubs={"gh": gh})
-    assert "was already built" in result.stderr and not user_data.exists()
 
     # Other settings would be the same version: they need a new tronko code version.
     result, user_data = launch(tmp_path, key_file, "--set", "SP_THRESHOLD=0.42", stubs={"gh": gh})
-    assert f"{MARKER}_tronko_v2.0.0 is tronko 2.0 on {RCRUX_TAG} with other settings" in result.stderr
-    assert "new tronko code version (VERSION)" in result.stderr and not user_data.exists()
+    assert "a settings change needs a new tronko VERSION" in result.stderr and not user_data.exists()
+
+    # Whatever the tag was built from (a version given by hand for an old rcrux release).
+    other = gh.replace(RCRUX_TAG + r"\n", f"{MARKER}_v4.0.0" + r"\n")
+    result, user_data = launch(tmp_path, key_file, stubs={"gh": other})
+    assert f"is released already, built from {MARKER}_v4.0.0;" in result.stderr and not user_data.exists()
 
     # Merged with its tag still to come: main's pointer is the release.
     merged = gh.replace(f"ref={MARKER}_tronko_v2.0.0", "ref=main")
     result, user_data = launch(tmp_path, key_file, "--replace", stubs={"gh": merged})
-    assert "was already built" in result.stderr and not user_data.exists()
+    assert "is released already" in result.stderr and not user_data.exists()
 
-    # Another tronko than this checkout's has its own settings: left to publish.
-    other = gh.replace("echo 2.0 ;;", "echo 2.1 ;;")
-    result, user_data = launch(tmp_path, key_file, stubs={"gh": other})
-    assert f"this release is {MARKER} v2.1.0" in result.stdout
-    assert "only publish checks" in result.stderr and user_data.exists()
+    # Another tronko code version on the same rcrux release is another release.
+    result, user_data = launch(tmp_path, key_file, stubs={"gh": gh.replace("echo 2.0 ;;", "echo 2.1 ;;")})
+    assert f"this release is {MARKER} v2.1.0" in result.stdout and user_data.exists()
+
+
+def test_launch_refuses_a_ref_from_before_rcrux_release_numbering(tmp_path, key_file):
+    """Its image would stop at --rcrux-tags, with the VM and the RefDB row made."""
+    gh = 'case "$*" in *"/scripts/rcrux_number.py"*) exit 1 ;; esac\n' + STUBS["gh"]
+    result, user_data = launch(tmp_path, key_file, stubs={"gh": gh})
+    assert "from before releases were numbered by rcrux release" in result.stderr
+    assert result.returncode == 1 and not user_data.exists()
 
 
 def test_launch_needs_replace_for_a_marker_main_has_a_release_of(tmp_path, key_file):
