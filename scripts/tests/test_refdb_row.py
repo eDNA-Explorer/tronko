@@ -21,7 +21,7 @@ from test_release_upload import MARKER, STUBS, launch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "refdb_row.py"
 KEY = "refdb-test-key"
-VERSION = "v1.0.0"
+VERSION = "v2.0.0"  # tronko 2.0 on the marker's rcrux release 0, as launch() has them
 TAG = f"{MARKER}_tronko_{VERSION}"
 VM = "tronko-release-co1-upload-01010000"
 
@@ -580,70 +580,91 @@ def test_the_row_goes_to_prod_unless_told_otherwise(tmp_path, key_file):
     assert f"would give {MARKER} {VERSION} its row in RefDB (staging)" in result.stdout
 
 
-# gh for a marker with releases: tronko 2.0, two tags under it, and a merged release on
-# main whose tag is still to come.
-RELEASED = r"""case "$*" in
-    *"/contents/VERSION"*) echo 2.0 ;;
-    *"/matching-refs/tags/%(m)s_tronko_v2.0."*)
-        printf 'refs/tags/%(m)s_tronko_v2.0.0\nrefs/tags/%(m)s_tronko_v2.0.9\n' ;;
-    *"/tronko.dvc?ref=main"*) printf 'outs: []\nmeta:\n  tronko_release_version: v2.0.10\n' ;;
-    *"/commits/"*) echo 0123456789abcdef0123456789abcdef01234567 ;;
-    *) echo "outs: []" ;;
-esac""" % {"m": MARKER}
+# gh for a marker with releases: main's table numbers its first two rcrux releases, a
+# third is tagged since, and main carries tronko 2.0 on the first.
+LATER = [f"{MARKER}_v5.1.1", f"{MARKER}_v5.2.1"]
+RELEASED = (
+    r"""case "$*" in
+    *"/rcrux-py/git/matching-refs/tags/%(m)s_v"*)
+        printf 'refs/tags/%%s\n' %(m)s_v5.2.1 %(m)s_v5.0.1 %(m)s_v5.1.1; exit ;;
+    *"/rcrux_releases.tsv?ref=main"*) printf 'rcrux_tag\tnumber\n%(m)s_v5.0.1\t0\n%(m)s_v5.1.1\t1\n'; exit ;;
+    *"/tronko.dvc?ref=main"*)
+        printf 'outs: []\nmeta:\n  tronko_release_version: v2.0.0\n  rcrux_tag: %(m)s_v5.0.1\n'; exit ;;
+esac
+"""
+    % {"m": MARKER}
+    + STUBS["gh"]
+)
 
 
-def test_the_row_is_named_the_way_publish_would_name_the_release(tmp_path, key_file, refdb):
-    """Without --tronko-version: the marker's next under the tronko of --ref, as a number."""
+def test_the_row_is_named_the_way_publish_names_the_release(tmp_path, key_file, refdb):
+    """Without --tronko-version: the tronko of --ref, then the rcrux release's number."""
     folder = state(tmp_path, "TRONKO_RELEASE failed\n")
 
     result, user_data = launch(
-        tmp_path, key_file, "--replace",
+        tmp_path, key_file, "--replace", "--rcrux-tag", LATER[0],
         stubs={"openstack": OPENSTACK, "gh": RELEASED},
         env={"STATE": str(folder), "REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY},
         refdb=True,
     )  # fmt: skip
 
-    assert f"this release is {MARKER} v2.0.11" in result.stdout
-    assert refdb.versions[-1]["version"] == "v2.0.11"
+    assert f"this release is {MARKER} v2.0.1 (rcrux release 1 of this marker)" in result.stdout
+    assert refdb.versions[-1]["version"] == "v2.0.1"
     # Publish is told the same version, so the release cannot come out as another.
-    assert "--tronko-version v2.0.11" in user_data.read_text()
+    assert "--tronko-version v2.0.1" in user_data.read_text()
 
 
-def test_a_markers_first_release_under_a_tronko_is_its_patch_zero(tmp_path, key_file, refdb):
-    first = 'case "$*" in *"/contents/VERSION"*) echo 2.0; exit ;; *"/matching-refs/"*) exit ;; esac\n' + STUBS["gh"]
+def test_a_later_tronko_keeps_the_rcrux_releases_number(tmp_path, key_file, refdb):
+    """tronko 3.0 on the marker's third rcrux release is v3.0.2, not v3.0.0."""
     folder = state(tmp_path, "TRONKO_RELEASE failed\n")
 
     result, _ = launch(
-        tmp_path, key_file,
-        stubs={"openstack": OPENSTACK, "gh": first},
+        tmp_path, key_file, "--replace", "--rcrux-tag", LATER[1],
+        stubs={"openstack": OPENSTACK, "gh": RELEASED.replace("echo 2.0 ;;", "echo 3.0 ;;")},
         env={"STATE": str(folder), "REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY},
         refdb=True,
     )  # fmt: skip
 
-    assert f"this release is {MARKER} v2.0.0" in result.stdout
+    assert f"this release is {MARKER} v3.0.2 (rcrux release 2 of this marker)" in result.stdout
+    assert refdb.versions[-1]["version"] == "v3.0.2"
+
+
+def test_a_markers_first_v5_rcrux_release_is_number_zero(tmp_path, key_file, refdb):
+    folder = state(tmp_path, "TRONKO_RELEASE failed\n")
+
+    result, _ = launch(
+        tmp_path, key_file,
+        stubs={"openstack": OPENSTACK},
+        env={"STATE": str(folder), "REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY},
+        refdb=True,
+    )  # fmt: skip
+
+    assert f"this release is {MARKER} v2.0.0 (rcrux release 0 of this marker)" in result.stdout
     assert refdb.versions[-1]["version"] == "v2.0.0"
 
 
-def test_a_release_is_not_named_when_its_tags_cannot_be_read(tmp_path, key_file, refdb):
-    """Without the tags the next version is a guess, and could be one that exists."""
-    unread = 'case "$*" in *"/contents/VERSION"*) echo 2.0; exit ;; *"/matching-refs/"*) exit 1 ;; esac\n' + STUBS["gh"]
+@pytest.mark.parametrize("unread", ["/rcrux-py/git/matching-refs/", "/rcrux_releases.tsv"])
+def test_a_release_is_not_named_when_github_cannot_be_read(tmp_path, key_file, refdb, unread):
+    """Without the marker's rcrux tags or main's table the number is a guess."""
+    gh = f'case "$*" in *"{unread}"*) echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1 ;; esac\n' + RELEASED
 
     result, user_data = launch(
-        tmp_path, key_file,
-        stubs={"gh": unread},
+        tmp_path, key_file, "--replace", "--rcrux-tag", LATER[0],
+        stubs={"gh": gh},
         env={"REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY},
         refdb=True,
     )  # fmt: skip
 
     assert result.returncode == 1
-    assert "could not read" in result.stderr and "--tronko-version" in result.stderr
+    assert "could not read" in result.stderr and "from GitHub to name the release" in result.stderr
     assert refdb.writes == [] and not user_data.exists()
 
 
 def test_a_release_that_cannot_be_named_is_not_launched(tmp_path, key_file, refdb):
-    """The tronko of --ref has no VERSION to read, so the row has no name to go by."""
+    """The tronko of --ref has no VERSION to read, so the release has no name to go by."""
+    gh = 'case "$*" in *"/contents/VERSION"*) exit 1 ;; esac\n' + STUBS["gh"]
     result, user_data = launch(
-        tmp_path, key_file, env={"REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY}, refdb=True
+        tmp_path, key_file, stubs={"gh": gh}, env={"REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY}, refdb=True
     )
 
     assert result.returncode == 1

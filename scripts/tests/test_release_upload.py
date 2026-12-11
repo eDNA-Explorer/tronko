@@ -27,6 +27,7 @@ RELEASE = REPO / "ops" / "release"
 BUCKET = "test-bucket"
 PREFIX = "tronko-databases/files/md5/"
 MARKER = "CO1_UPLOAD"
+RCRUX_TAG = f"{MARKER}_v5.0.1"  # the marker's rcrux release 0
 FORM_FIELDS = {
     "key",
     "policy",
@@ -277,15 +278,22 @@ def test_a_manifest_missing_from_the_cache_uploads_nothing(release, tmp_path):
 
 
 # launch.sh's own commands, standing in for the cloud: the VM is "created" by
-# keeping its user data, and is found powered off with a failed build.
+# keeping its user data, and is found powered off with a failed build. GitHub has
+# tronko 2.0, no release of the marker, and the marker's first v5 rcrux release
+# (beside an older one, and one of a marker with a longer name).
 STUBS = {
     "gcloud": 'case "$*" in *print-access-token*) echo registry-token ;; esac',
     "curl": "exit 0",
     "gh": r"""case "$*" in
-    *"/tronko/contents/databases/"*) exit 1 ;;
+    *"/tronko/contents/VERSION"*) echo 2.0 ;;
+    *"/rcrux-py/git/matching-refs/tags/%(m)s_v"*)
+        printf 'refs/tags/%%s\n' %(m)s_v1.0.0 %(m)s_v2_v5.0.0 %(m)s_v5.0.1 ;;
+    *"/tronko/git/matching-refs/"*) ;;
+    *"/tronko/contents/databases/"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
     *"/commits/"*) echo 0123456789abcdef0123456789abcdef01234567 ;;
     *) echo "outs: []" ;;
-esac""",
+esac"""
+    % {"m": MARKER},
     "openstack": r"""case "$*" in
     "server create "*)
         echo "$*" > "$CAPTURED.create"
@@ -340,7 +348,7 @@ def launch(
         (bin_dir / name).write_text(f"#!/bin/bash\n{body}\n")
         (bin_dir / name).chmod(0o755)
     captured = tmp_path / "user_data"
-    release = ["--marker", MARKER, "--rcrux-tag", f"{MARKER}_v1.0.0", "--forward-primer", "ACGT"]
+    release = ["--marker", MARKER, "--rcrux-tag", RCRUX_TAG, "--forward-primer", "ACGT"]
     release += ["--reverse-primer", "TTGA", *options]
     # A launch makes a RefDB row by default; a test that is not about the row launches without one.
     if refdb is None:
@@ -381,8 +389,45 @@ def settings(user_data: Path) -> dict[str, str]:
     return dict(zip(names.split(), out))
 
 
-def test_launch_refuses_a_model_this_tronko_already_built(tmp_path, key_file):
-    """Before any VM: the same tronko code, rcrux release and settings as a tagged release."""
+def test_launch_names_the_release_for_its_rcrux_release_and_tells_publish(tmp_path, key_file):
+    """With or without a RefDB row: tronko 2.0 on the marker's first v5 rcrux release."""
+    result, user_data = launch(tmp_path, key_file)
+
+    assert f"this release is {MARKER} v2.0.0 (rcrux release 0 of this marker)" in result.stdout
+    # Publish is told the version, and the rcrux tags to write the table from.
+    line = next(line for line in user_data.read_text().splitlines() if line.startswith("ARGS=("))
+    args = bash(f"{line}\nprintf '%s\\n' \"${{ARGS[@]}}\"").stdout.splitlines()
+    assert args[-4:] == ["--tronko-version", "v2.0.0", "--rcrux-tags", f"{MARKER}_v1.0.0,{MARKER}_v2_v5.0.0,{RCRUX_TAG}"]
+
+
+def test_launch_refuses_a_version_that_is_not_the_rcrux_releases_number(tmp_path, key_file):
+    result, user_data = launch(tmp_path, key_file, "--tronko-version", "v2.0.3")
+    assert f"v2.0.3 is not v2.0.0: {RCRUX_TAG} is rcrux release 0" in result.stderr
+    assert result.returncode == 1 and not user_data.exists()
+
+    result, user_data = launch(tmp_path, key_file, "--tronko-version", "v2.0.0")
+    assert user_data.read_text().count("--tronko-version") == 1
+
+
+def test_launch_from_an_rcrux_release_before_v5_needs_the_version_given(tmp_path, key_file):
+    old = ("--rcrux-tag", f"{MARKER}_v1.0.0")
+    result, user_data = launch(tmp_path, key_file, *old)
+    assert "not a v5 or later rcrux release" in result.stderr and "give --tronko-version" in result.stderr
+    assert result.returncode == 1 and not user_data.exists()
+
+    result, user_data = launch(tmp_path, key_file, *old, "--tronko-version", "v2.0.7")
+    assert f"this release is {MARKER} v2.0.7 ({MARKER}_v1.0.0 has no rcrux release number)" in result.stdout
+    assert user_data.exists()
+
+
+def test_launch_refuses_an_rcrux_tag_the_marker_does_not_have(tmp_path, key_file):
+    result, user_data = launch(tmp_path, key_file, "--rcrux-tag", f"{MARKER}_v5.4.0")
+    assert "is not among the rcrux tags" in result.stderr
+    assert result.returncode == 1 and not user_data.exists()
+
+
+def test_launch_refuses_a_release_this_tronko_already_built(tmp_path, key_file):
+    """Before any VM: the same tronko code and rcrux release as a tagged release."""
     shown = subprocess.run(
         [str(REPO / "scripts" / "release_tronko.sh"), "--print-config"],
         capture_output=True, text=True, check=True,
@@ -391,32 +436,43 @@ def test_launch_refuses_a_model_this_tronko_already_built(tmp_path, key_file):
         [sys.executable, str(REPO / "scripts" / "settings_id.py")],
         input=shown, capture_output=True, text=True, check=True,
     ).stdout.strip()  # fmt: skip
-    gh = r"""case "$*" in
-    *"/contents/VERSION"*) echo 2.0 ;;
-    *"/matching-refs/tags/%s_tronko_v2.0."*) echo refs/tags/%s_tronko_v2.0.0 ;;
-    *"/tronko.dvc?ref=%s_tronko_v2.0.0"*) printf 'meta:\n  rcrux_tag: %s_v1.0.0\n  settings: %s\n' ;;
-    *"/tronko/contents/databases/"*) exit 1 ;;
-    *"/commits/"*) echo 0123456789abcdef0123456789abcdef01234567 ;;
-    *) echo "outs: []" ;;
-esac""" % (MARKER, MARKER, MARKER, MARKER, identity)
+    pointer = rf"printf 'meta:\n  tronko_release_version: v2.0.0\n  rcrux_tag: {RCRUX_TAG}\n  settings: {identity}\n'"
+    gh = f'case "$*" in *"/tronko.dvc?ref={MARKER}_tronko_v2.0.0"*) {pointer}; exit ;; esac\n' + STUBS["gh"]
 
     result, user_data = launch(tmp_path, key_file, stubs={"gh": gh})
-    assert f"{MARKER}_tronko_v2.0.0 was already built by tronko 2.0 from {MARKER}_v1.0.0" in result.stderr
+    assert f"{MARKER}_tronko_v2.0.0 was already built by tronko 2.0 from {RCRUX_TAG}" in result.stderr
     assert not user_data.exists()  # no VM
 
     # The VM has other CPUs than this machine: the thread count is not the model's.
     result, user_data = launch(tmp_path, key_file, "--threads", "3", stubs={"gh": gh})
     assert "was already built" in result.stderr and not user_data.exists()
 
-    # Another setting is another model.
+    # Other settings would be the same version: they need a new tronko code version.
     result, user_data = launch(tmp_path, key_file, "--set", "SP_THRESHOLD=0.42", stubs={"gh": gh})
-    assert "was already built" not in result.stderr and user_data.exists()
+    assert f"{MARKER}_tronko_v2.0.0 is tronko 2.0 on {RCRUX_TAG} with other settings" in result.stderr
+    assert "new tronko code version (VERSION)" in result.stderr and not user_data.exists()
+
+    # Merged with its tag still to come: main's pointer is the release.
+    merged = gh.replace(f"ref={MARKER}_tronko_v2.0.0", "ref=main")
+    result, user_data = launch(tmp_path, key_file, "--replace", stubs={"gh": merged})
+    assert "was already built" in result.stderr and not user_data.exists()
 
     # Another tronko than this checkout's has its own settings: left to publish.
-    user_data.unlink()
-    other = gh.replace("echo 2.0 ;;", "echo 2.1 ;;").replace("_tronko_v2.0.", "_tronko_v2.1.")
+    other = gh.replace("echo 2.0 ;;", "echo 2.1 ;;")
     result, user_data = launch(tmp_path, key_file, stubs={"gh": other})
+    assert f"this release is {MARKER} v2.1.0" in result.stdout
     assert "only publish checks" in result.stderr and user_data.exists()
+
+
+def test_launch_needs_replace_for_a_marker_main_has_a_release_of(tmp_path, key_file):
+    earlier = rf"printf 'meta:\n  tronko_release_version: v1.3.0\n  rcrux_tag: {MARKER}_v4.0.0\n'"
+    gh = f'case "$*" in *"/tronko.dvc?ref=main"*) {earlier}; exit ;; esac\n' + STUBS["gh"]
+
+    result, user_data = launch(tmp_path, key_file, stubs={"gh": gh})
+    assert "pass --replace to put v2.0.0 in its place" in result.stderr and not user_data.exists()
+
+    result, user_data = launch(tmp_path, key_file, "--replace", stubs={"gh": gh})
+    assert user_data.exists()
 
 
 @pytest.mark.parametrize("folder", ["MAIN_OPS_RELEASE", "MAIN_SCRIPTS"])

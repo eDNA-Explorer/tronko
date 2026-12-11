@@ -17,7 +17,14 @@
 #            the tree.
 #   publish  tronko_release.py publish: dvc push -r tronko, commit on a publish
 #            branch of a second tronko checkout; merging it tags
-#            <marker>_tronko_<version> in the tronko repository
+#            <marker>_tronko_<version> in the tronko repository. The version
+#            is vX.Y.Z: X.Y this tronko's VERSION, Z the number of the rcrux
+#            release (scripts/rcrux_number.py). --rcrux-tags gives the
+#            marker's rcrux-py tags, which number an rcrux release that
+#            databases/<marker>/rcrux_releases.tsv has no row for;
+#            --tronko-version names a release built from an rcrux release
+#            before v5, which has no number; --replace is for a marker main
+#            already has a release of.
 #
 # Settings come from scripts/tronko_build.conf, then
 # scripts/tronko_build.d/<marker>.conf if it exists, then each --config FILE
@@ -29,7 +36,8 @@
 #       --tronko-checkout ~/tronko-release [--work DIR] [--steps fetch,build,publish] \
 #       [--config FILE]... [--set KEY=VALUE]... [--threads N] \
 #       [--sp-threshold 0.1 | --min-leaf 500] [--cluster-cutoff N] \
-#       [--tronko-version v1.2.1] [--replace] [--push] [--print-config]
+#       [--rcrux-tags TAG,TAG,...] [--tronko-version v1.2.1] [--replace] [--push]
+#       [--print-config]
 #
 # Needs on PATH: famsa, the tree tool (VeryFastTree, FastTree or
 # raxmlHPC-PTHREADS), nw_reroot, bwa, git, dvc; plus AWS credentials for the
@@ -103,7 +111,7 @@ while [ $# -gt 0 ]; do
         --cluster-cutoff) OVERRIDES+=("set:CLUSTER_CUTOFF=$2"); shift 2 ;;
         --sp-threshold) OVERRIDES+=("set:PARTITION=sum_of_pairs" "set:SP_THRESHOLD=$2"); shift 2 ;;
         --min-leaf) OVERRIDES+=("set:PARTITION=min_leaf" "set:MIN_LEAF=$2"); shift 2 ;;
-        --tronko-version) PUBLISH_OPTS+=(--tronko-version "$2"); shift 2 ;;
+        --tronko-version | --rcrux-tags) PUBLISH_OPTS+=("$1" "$2"); shift 2 ;;
         --replace) PUBLISH_OPTS+=(--replace); shift ;;
         --push) PUBLISH_OPTS+=(--push-branch); shift ;;
         --print-config) PRINT_CONFIG=1; shift ;;
@@ -305,7 +313,8 @@ json.dump(
     {
         "script": "scripts/release_tronko.sh",
         "tronko_sha": env["TB_TRONKO_SHA"],
-        # The release is named for it: <marker>_tronko_vX.Y.Z is tronko code X.Y.
+        # The release is named for it: <marker>_tronko_vX.Y.Z is tronko code X.Y
+        # (Z is the rcrux release's number).
         "tronko_code_version": (repo / "VERSION").read_text().strip(),
         "rcrux_tag": json.load(open(env["TB_INPUTS"]))["rcrux_tag"],
         "input_tier": "lca",
