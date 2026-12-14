@@ -293,7 +293,8 @@ fi
 # The commit behind a branch, a tag or a short SHA; the image is tagged with it.
 SHA="$(gh api "repos/eDNA-Explorer/tronko/commits/$REF" --jq .sha 2> /dev/null)" || die "no tronko commit $REF"
 
-tronko_file() { gh api "repos/eDNA-Explorer/tronko/contents/$1?ref=$2" -H "Accept: application/vnd.github.raw" 2> /dev/null || true; }
+# A missing file or ref prints nothing: gh writes the 404 body to stdout, so keep it only on success.
+tronko_file() { local out; out="$(gh api "repos/eDNA-Explorer/tronko/contents/$1?ref=$2" -H "Accept: application/vnd.github.raw" 2> /dev/null)" && printf '%s\n' "$out"; true; }
 CODE="$(tronko_file VERSION "$SHA")"
 [[ "$CODE" =~ ^[0-9]+\.[0-9]+$ ]] || die "tronko $REF has no VERSION like 1.2 to name the release for"
 # The image's publish must know --rcrux-tags, or the build ends at "unknown option".
