@@ -11,7 +11,7 @@ import tronko_release as tr
 from conftest import copy_repos, lineage_nodes, write_taxdump
 
 MARKER = "CO1_Test"
-# The marker's rcrux releases: counted from v5, so these are numbers 0 and 1.
+# The marker's rcrux releases: numbered by their minor version, so these are 0 and 1.
 RCRUX_TAG = f"{MARKER}_v5.0.1"
 LATER_RCRUX_TAG = f"{MARKER}_v5.1.1"
 
@@ -446,7 +446,7 @@ def test_publish_writes_the_table_that_numbers_the_rcrux_releases(tmp_path, rcru
     inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
     table = f"databases/{MARKER}/rcrux_releases.tsv"
     publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
-    # every v5+ rcrux tag the marker has, in the release commit
+    # every v5 rcrux tag the marker has, in the release commit
     assert git(checkout, "show", f"HEAD:{table}") == f"rcrux_tag\tnumber\n{RCRUX_TAG}\t0\n{LATER_RCRUX_TAG}\t1"
     _merge_into_origin(rcrux_repo["tronko"], checkout, f"publish/{MARKER}-tronko-v1.0.0")
     git(checkout, "checkout", "-q", "main")
@@ -494,9 +494,9 @@ def test_an_rcrux_release_before_v5_needs_the_version_given(tmp_path, rcrux_repo
     old = f"{MARKER}_v4.2.0"
     inputs.write_text(json.dumps(json.loads(inputs.read_text()) | {"rcrux_tag": old}))
     args = (MARKER, build, inputs, log, write_params(tmp_path))
-    with pytest.raises(ValueError, match="not a v5 or later rcrux release .* give --tronko-version"):
+    with pytest.raises(ValueError, match="not a v5 rcrux release .* give --tronko-version"):
         publish(*args, None, checkout)
-    # Named by hand, and it gets no row: the table numbers v5+ releases only.
+    # Named by hand, and it gets no row: the table numbers v5 releases only.
     assert publish(*args, "v1.0.7", checkout)["tronko_version"] == "v1.0.7"
     assert not (checkout / "databases" / MARKER / "rcrux_releases.tsv").exists()
 

@@ -2,18 +2,18 @@
 """The Z of a tronko release: the number of the rcrux release it was built from.
 
 <marker>_tronko_vX.Y.Z is tronko code X.Y (the VERSION file) on the marker's
-rcrux release number Z. The number belongs to the rcrux release, so it is the
-same under every tronko code version: with rcrux v5.0.1, v5.1.1 and v5.2.1 as
-0, 1 and 2, tronko 2.0 on v5.1.1 is v2.0.1 and tronko 3.0 on v5.2.1 is v3.0.2.
-Counting starts at a marker's first rcrux release of v5 or later; an older one
-has no number, and a tronko release built from it is named by hand
-(--tronko-version).
+rcrux release number Z. The number is the rcrux release's minor version, so
+every marker's model from one rcrux code version has the same Z, whichever
+releases the marker skipped: tronko 2.0 on v5.2.0 is v2.0.2, and tronko 3.0 on
+v5.1.1 is v3.0.1. Only rcrux v5 releases have a number; an older or later
+major one has none (its minor would repeat v5's), and a tronko release built
+from it is named by hand (--tronko-version).
 
 The numbers are kept in databases/<marker>/rcrux_releases.tsv (rcrux_tag,
 number), committed with the release that first needs a row, and a number once
 given never changes: an rcrux tag deleted or made again later shifts nothing.
-A tag with no row gets one together with every other v5+ tag of the marker
-that has none, in version order, after the table's highest number.
+A tag with no row gets one together with every other v5 tag of the marker
+that has none, in version order.
 
 ``tronko_release.py publish`` names the release with this and writes the table;
 ``ops/release/launch.sh`` runs this file before it makes a VM, with main's table
@@ -33,7 +33,7 @@ from pathlib import Path
 
 TABLE_NAME = "rcrux_releases.tsv"
 HEADER = ("rcrux_tag", "number")
-FIRST_MAJOR = 5
+RCRUX_MAJOR = 5
 
 
 def read_table(text: str) -> dict[str, int]:
@@ -61,7 +61,7 @@ def number_release(
     versions = {
         tag: tuple(int(part) for part in found.groups())
         for tag in [*tags, rcrux_tag]
-        if (found := pattern.fullmatch(tag)) and int(found.group(1)) >= FIRST_MAJOR
+        if (found := pattern.fullmatch(tag)) and int(found.group(1)) == RCRUX_MAJOR
     }
     if rcrux_tag not in versions:
         return None, rows
@@ -71,8 +71,7 @@ def number_release(
             f"given; give every rcrux-py tag of {marker} (--rcrux-tags TAG,TAG)"
         )
     unlisted = sorted((tag for tag in versions if tag not in rows), key=versions.__getitem__)
-    first = max(rows.values(), default=-1) + 1
-    rows = rows | {tag: first + i for i, tag in enumerate(unlisted)}
+    rows = rows | {tag: versions[tag][1] for tag in unlisted}
     return rows[rcrux_tag], rows
 
 
@@ -83,7 +82,7 @@ def release_version(code: str, number: int | None, requested: str | None, marker
     if number is None:
         if requested is None:
             raise ValueError(
-                f"{rcrux_tag} is not a v{FIRST_MAJOR} or later rcrux release of {marker}, so it has "
+                f"{rcrux_tag} is not a v{RCRUX_MAJOR} rcrux release of {marker}, so it has "
                 "no number to name the tronko release with; give --tronko-version"
             )
         return requested
