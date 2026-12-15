@@ -1,0 +1,10 @@
+outs:
+- md5: 182eeab1ea7c5ae75e284816aa44cecf.dir
+  size: 1325146979
+  nfiles: 15
+  hash: md5
+  path: tronko
+meta:
+  tronko_release_version: v2.0.2
+  rcrux_tag: ITS2_SCLER5.8SForw_SCLER28SRev_v5.2.0
+  settings: sha256:0d08214a027a
