@@ -1,9 +1,9 @@
 outs:
-- md5: b39a989cf93cf0f1924e67665f0915ea.dir
-  size: 204674244
-  nfiles: 15
+- md5: d1d546a5ce7b11221c3caca6fb712751.dir
+  size: 541724074
+  nfiles: 10
   hash: md5
   path: tronko
 meta:
-  tronko_release_version: v1.0.0
-  rcrux_tag: 18S_960F_1200R_v2.0.0
+  tronko_release_version: v0.1.0
+  legacy_version: '2026-10-09'

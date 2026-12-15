@@ -1,9 +1,9 @@
 outs:
-- md5: b89f4417bce2732348bf94a64381360b.dir
-  size: 648298784
-  nfiles: 15
+- md5: 912d797dbae84d70e3c41e03eb92dd7f.dir
+  size: 1046537930
+  nfiles: 10
   hash: md5
   path: tronko
 meta:
-  tronko_release_version: v1.0.0
-  rcrux_tag: 12S_MiFish_U_v2_v2.0.0
+  tronko_release_version: v0.1.0
+  legacy_version: '2026-10-09'
