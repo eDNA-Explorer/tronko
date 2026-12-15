@@ -411,7 +411,7 @@ def test_launch_refuses_a_version_that_is_not_the_rcrux_releases_number(tmp_path
 def test_launch_from_an_rcrux_release_before_v5_needs_the_version_given(tmp_path, key_file):
     old = ("--rcrux-tag", f"{MARKER}_v1.0.0")
     result, user_data = launch(tmp_path, key_file, *old)
-    assert "not a v5 or later rcrux release" in result.stderr and "give --tronko-version" in result.stderr
+    assert "not a v5 rcrux release" in result.stderr and "give --tronko-version" in result.stderr
     assert result.returncode == 1 and not user_data.exists()
 
     result, user_data = launch(tmp_path, key_file, *old, "--tronko-version", "v2.0.7")

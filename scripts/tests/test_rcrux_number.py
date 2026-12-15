@@ -12,8 +12,13 @@ M = "CO1_Test"
 FIRST, SECOND, THIRD = f"{M}_v5.0.1", f"{M}_v5.1.1", f"{M}_v5.2.1"
 
 
-def test_an_empty_table_counts_the_markers_rcrux_releases_from_zero():
+def test_the_number_is_the_rcrux_minor_version():
     assert rn.number_release({}, [FIRST], M, FIRST) == (0, {FIRST: 0})
+
+
+def test_a_marker_that_skipped_an_rcrux_version_numbers_like_every_other():
+    # v5.0 then v5.2 with no v5.1: tronko 2.0 on v5.2 is v2.0.2, as for every marker
+    assert rn.number_release({}, [FIRST, THIRD], M, THIRD) == (2, {FIRST: 0, THIRD: 2})
 
 
 def test_a_tag_in_the_table_keeps_its_number_and_the_table_is_left_alone():
@@ -23,7 +28,7 @@ def test_a_tag_in_the_table_keeps_its_number_and_the_table_is_left_alone():
     assert rn.number_release(rows, [], M, FIRST) == (0, rows)
 
 
-def test_unlisted_tags_are_appended_in_version_order_after_the_highest_number():
+def test_unlisted_tags_are_added_in_version_order():
     number, rows = rn.number_release({FIRST: 0}, [THIRD, FIRST, SECOND], M, THIRD)
     assert number == 2
     assert list(rows.items()) == [(FIRST, 0), (SECOND, 1), (THIRD, 2)]
@@ -31,13 +36,15 @@ def test_unlisted_tags_are_appended_in_version_order_after_the_highest_number():
 
 def test_version_order_is_by_number_not_by_text():
     ninth, tenth = f"{M}_v5.9.1", f"{M}_v5.10.1"
-    assert rn.number_release({}, [tenth, ninth], M, tenth) == (1, {ninth: 0, tenth: 1})
+    number, rows = rn.number_release({}, [tenth, ninth], M, tenth)
+    assert number == 10 and list(rows.items()) == [(ninth, 9), (tenth, 10)]
 
 
-def test_rcrux_releases_before_v5_are_not_counted_and_have_no_number():
-    old = [f"{M}_v1.0.0", f"{M}_v4.9.9"]
-    assert rn.number_release({}, [*old, FIRST], M, FIRST) == (0, {FIRST: 0})
-    assert rn.number_release({FIRST: 0}, [*old, FIRST], M, old[1]) == (None, {FIRST: 0})
+def test_rcrux_releases_of_another_major_have_no_number():
+    others = [f"{M}_v1.0.0", f"{M}_v4.9.9", f"{M}_v6.2.0"]
+    assert rn.number_release({}, [*others, FIRST], M, FIRST) == (0, {FIRST: 0})
+    for other in others:
+        assert rn.number_release({FIRST: 0}, [*others, FIRST], M, other) == (None, {FIRST: 0})
 
 
 def test_a_deleted_rcrux_tag_does_not_shift_the_numbers_given():
@@ -50,7 +57,7 @@ def test_a_deleted_rcrux_tag_does_not_shift_the_numbers_given():
 
 def test_tags_of_a_marker_whose_name_starts_with_this_ones_are_not_counted():
     others = [f"{M}_v2_v5.0.1", f"{M}_v5.0.1_tronko_v2.0.0", f"x{M}_v5.0.0", f"{M}_v5.3"]
-    assert rn.number_release({}, [*others, SECOND], M, SECOND) == (0, {SECOND: 0})
+    assert rn.number_release({}, [*others, SECOND], M, SECOND) == (1, {SECOND: 1})
     # and the longer-named marker counts its own
     assert rn.number_release({}, [SECOND, f"{M}_v2_v5.0.1"], f"{M}_v2", f"{M}_v2_v5.0.1") == (0, {f"{M}_v2_v5.0.1": 0})
 
