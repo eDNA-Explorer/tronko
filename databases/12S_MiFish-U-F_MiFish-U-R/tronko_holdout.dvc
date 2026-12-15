@@ -1,0 +1,10 @@
+outs:
+- md5: 9a1feac20f8bc4d981d7ef672b90c6a9.dir
+  size: 513187574
+  nfiles: 4
+  hash: md5
+  path: tronko_holdout
+meta:
+  tronko_release_version: v2.0.2
+  rcrux_tag: 12S_MiFish-U-F_MiFish-U-R_v5.2.0
+  settings: sha256:0d08214a027a
