@@ -1,0 +1,10 @@
+outs:
+- md5: f8768b8b8ea167947f130c55e9ff5fe2.dir
+  size: 511223623
+  nfiles: 15
+  hash: md5
+  path: tronko
+meta:
+  tronko_release_version: v2.0.2
+  rcrux_tag: 12S_MiBird-U-F_MiBird-U-R_v5.2.0
+  settings: sha256:0d08214a027a
