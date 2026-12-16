@@ -343,6 +343,8 @@ def test_publish_replaces_a_legacy_model_that_has_no_metadata(tmp_path, rcrux_re
     git(origin, "commit", "-q", "-m", "legacy model")
     meta = publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout, replace=True)
     assert meta["tronko_version"] == "v1.0.0"
+    # The new pointer is not legacy, so the next replace compares with it.
+    assert "legacy_version" not in git(checkout, "show", f"HEAD:databases/{MARKER}/tronko.dvc")
 
 
 def test_publish_branches_from_the_latest_origin_main(tmp_path, rcrux_repo):

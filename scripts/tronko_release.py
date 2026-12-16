@@ -215,6 +215,8 @@ def stamp_pointer(pointer: Path, version: str, **extra: str) -> None:
     data = yaml.safe_load(pointer.read_text()) or {}
     current = data.get("meta")
     meta = dict(current) if isinstance(current, dict) else {}
+    # A release stamped here is not the legacy model it may replace.
+    meta.pop("legacy_version", None)
     meta.update({META_KEY: check_version(version), **extra})
     data["meta"] = meta
     pointer.write_text(yaml.safe_dump(data, sort_keys=False))
