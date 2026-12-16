@@ -1,0 +1,10 @@
+outs:
+- md5: da87c664f232fbfad1dbc74c8bdc8b2d.dir
+  size: 7574943304
+  nfiles: 15
+  hash: md5
+  path: tronko
+meta:
+  tronko_release_version: v2.0.2
+  rcrux_tag: CO1_PfaCOI2F_PfaCOI2R_v5.2.0
+  settings: sha256:0d08214a027a
