@@ -279,19 +279,19 @@ def test_a_manifest_missing_from_the_cache_uploads_nothing(release, tmp_path):
 # launch.sh's own commands, standing in for the cloud: the VM is "created" by
 # keeping its user data, and is found powered off with a failed build. GitHub has
 # tronko 2.0, no release of the marker, and the marker's first v5 rcrux release
-# (and a scripts/rcrux_number.py that has RCRUX_NUMBERS).
+# (and this checkout's scripts/rcrux_number.py, or the file IMAGE_NUMBERS names).
 STUBS = {
     "gcloud": 'case "$*" in *print-access-token*) echo registry-token ;; esac',
     "curl": "exit 0",
     "gh": r"""case "$*" in
     *"/tronko/contents/VERSION"*) echo 2.0 ;;
-    *"/tronko/contents/scripts/rcrux_number.py"*) echo 'RCRUX_NUMBERS = {}' ;;
+    *"/tronko/contents/scripts/rcrux_number.py"*) cat "${IMAGE_NUMBERS:-%(numbers)s}" ;;
     *"/tronko/git/matching-refs/"*) ;;
     *"/tronko/contents/databases/"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
     *"/commits/"*) echo 0123456789abcdef0123456789abcdef01234567 ;;
     *) echo "outs: []" ;;
 esac"""
-    % {"m": MARKER},
+    % {"m": MARKER, "numbers": REPO / "scripts" / "rcrux_number.py"},
     "openstack": r"""case "$*" in
     "server create "*)
         echo "$*" > "$CAPTURED.create"
@@ -412,6 +412,18 @@ def test_launch_refuses_an_unregistered_rcrux_version(tmp_path, key_file):
         result, user_data = launch(tmp_path, key_file, "--rcrux-tag", tag, "--tronko-version", "v2.0.7")
         assert "register its version in RCRUX_NUMBERS" in result.stderr
         assert result.returncode == 1 and not user_data.exists()
+
+
+def test_launch_numbers_the_release_by_the_images_registry(tmp_path, key_file):
+    """main may register an rcrux version the --ref image does not: publish would refuse it after the build."""
+    numbers = tmp_path / "rcrux_number.py"
+    numbers.write_text((REPO / "scripts" / "rcrux_number.py").read_text().replace('"5.1": 1, "5.2": 2', ""))
+    assert '"5.2"' not in numbers.read_text()
+    result, user_data = launch(
+        tmp_path, key_file, "--rcrux-tag", f"{MARKER}_v5.2.1", env={"IMAGE_NUMBERS": str(numbers)}
+    )
+    assert "register its version in RCRUX_NUMBERS" in result.stderr
+    assert result.returncode == 1 and not user_data.exists()
 
 
 def test_launch_refuses_a_version_that_is_released_already(tmp_path, key_file):

@@ -302,12 +302,13 @@ tronko_file() { local out; out="$(gh api "repos/eDNA-Explorer/tronko/contents/$1
 CODE="$(tronko_file VERSION "$SHA")"
 [[ "$CODE" =~ ^[0-9]+\.[0-9]+$ ]] || die "tronko $REF has no VERSION like 1.2 to name the release for"
 # An image from before RCRUX_NUMBERS would have publish ask for --rcrux-tags and stop there.
-grep -q RCRUX_NUMBERS <<< "$(tronko_file scripts/rcrux_number.py "$SHA")" \
+NUMBERS="$(tronko_file scripts/rcrux_number.py "$SHA")"
+grep -q RCRUX_NUMBERS <<< "$NUMBERS" \
     || die "the tronko of $REF is from before releases were numbered by RCRUX_NUMBERS (scripts/rcrux_number.py); launch a later --ref"
-# The release is named here, before the build: the RefDB row carries the name and
-# publish is told it (scripts/rcrux_number.py).
-CHOSEN="$(python3 "$HERE/../../scripts/rcrux_number.py" --marker "$MARKER" --rcrux-tag "$RCRUX_TAG" --code "$CODE" \
-    ${TRONKO_VERSION:+--tronko-version "$TRONKO_VERSION"})" || exit 1
+# The release is named here, before the build, by the image's own registry, the one
+# publish checks it against: the RefDB row carries the name and publish is told it.
+CHOSEN="$(python3 - --marker "$MARKER" --rcrux-tag "$RCRUX_TAG" --code "$CODE" \
+    ${TRONKO_VERSION:+--tronko-version "$TRONKO_VERSION"} <<< "$NUMBERS")" || exit 1
 read -r CHOSEN_VERSION RCRUX_CODE RCRUX_NUMBER <<< "$CHOSEN"
 [ -n "$TRONKO_VERSION" ] || ARGS+=(--tronko-version "$CHOSEN_VERSION")
 TRONKO_VERSION="$CHOSEN_VERSION"
