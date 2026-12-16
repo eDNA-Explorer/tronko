@@ -16,7 +16,7 @@
 # Everything it prints goes to the server's console log, which is what
 # "launch.sh logs" shows, between "TRONKO_RELEASE start" and "TRONKO_RELEASE ok
 # <branch>" or "TRONKO_RELEASE failed"; then the VM powers off, which is what
-# launch.sh waits for. TRONKO_MEM lines report the VM's memory use, and a
+# launch.sh waits for. TRONKO_MEM lines report the VM's memory use and load, and a
 # TRONKO_UPLOAD line the copy to Google Cloud Storage.
 set -euo pipefail
 exec > >(tee /var/log/tronko-release.log > /dev/console) 2>&1
@@ -26,13 +26,14 @@ echo "TRONKO_RELEASE start"
 
 # Memory in use (MemTotal - MemAvailable, GiB), sampled every 10 s: a TRONKO_MEM
 # line every 10 minutes and the peak on exit, to size the flavor for a marker.
+# Each line ends with the 15-minute load average, to show how many cores are busy.
 echo 0 > /run/mem_peak
 (
     i=0
     while sleep 10; do
         used="$(awk '/^MemTotal:/ {t = $2} /^MemAvailable:/ {a = $2} END {printf "%.1f", (t - a) / 1048576}' /proc/meminfo)"
         awk -v u="$used" -v p="$(cat /run/mem_peak)" 'BEGIN {exit !(u > p)}' && echo "$used" > /run/mem_peak
-        (( ++i % 60 )) || echo "TRONKO_MEM $(date -u +%FT%TZ) used $used GiB, peak $(cat /run/mem_peak) GiB"
+        (( ++i % 60 )) || echo "TRONKO_MEM $(date -u +%FT%TZ) used $used GiB, peak $(cat /run/mem_peak) GiB, load $(cut -d' ' -f3 /proc/loadavg) of $(nproc) cores"
     done
 ) &
 
