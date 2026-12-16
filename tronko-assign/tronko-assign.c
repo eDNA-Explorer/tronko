@@ -641,29 +641,31 @@ static void finish_read(struct mystruct *mstr, resultsStruct *results, int lineN
 #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
 		LCA = LCAs[0];
 #pragma GCC diagnostic pop
-		int correctTax=0;
+		/* Consensus of the tied trees: from the deepest level any of their LCAs reaches, up to the
+		 * root, the first level at which every tree's LCA has the same name, and that name is not "NA".
+		 * The old test counted matching pairs over all trees (correctTax >= count-1) without resetting
+		 * the count between levels, so it could accept a level where the trees disagree. */
 		int stop=0;
 		while(stop==0 && minLevel<=6){
-		for(i=0; i<count;i++){
-			if (treeArr[maxRoots[i]][LCAs[i]].taxIndex[0] != -1){
-			for(j=i+1; j<count; j++){
-				if ( treeArr[maxRoots[j]][LCAs[j]].taxIndex[0] != -1){
-				if ( strcmp(taxonomyArr[maxRoots[i]][treeArr[maxRoots[i]][LCAs[i]].taxIndex[0]][minLevel],taxonomyArr[maxRoots[j]][treeArr[maxRoots[j]][LCAs[j]].taxIndex[0]][minLevel])==0 && taxonomyArr[maxRoots[i]][treeArr[maxRoots[i]][LCAs[i]].taxIndex[0]][minLevel] != "NA" ){
-					correctTax++;
-				}
+			int agree = treeArr[maxRoots[0]][LCAs[0]].taxIndex[0] != -1;
+			const char *name0 = agree ? taxonomyArr[maxRoots[0]][treeArr[maxRoots[0]][LCAs[0]].taxIndex[0]][minLevel] : "NA";
+			if (strcmp(name0, "NA") == 0){
+				agree = 0;
+			}
+			for(i=1; i<count && agree; i++){
+				if (treeArr[maxRoots[i]][LCAs[i]].taxIndex[0] == -1 || strcmp(name0, taxonomyArr[maxRoots[i]][treeArr[maxRoots[i]][LCAs[i]].taxIndex[0]][minLevel]) != 0){
+					agree = 0;
 				}
 			}
+			if (agree){
+				stop=1;
+				taxRoot=maxRoots[0];
+				taxNode=LCAs[0];
+				taxIndex0=treeArr[maxRoots[0]][LCAs[0]].taxIndex[0];
+				taxIndex1=minLevel;
+			}else{
+				minLevel++;
 			}
-		}
-		if (correctTax>=count-1){
-			stop=1;
-			taxRoot=maxRoots[0];
-			taxNode=LCAs[0];
-			taxIndex0=treeArr[maxRoots[0]][LCAs[0]].taxIndex[0];
-			taxIndex1=minLevel;
-		}else{
-			minLevel++;
-		}
 		}
 		if (minLevel>6){ unassigned=1;}
 	}
