@@ -329,6 +329,22 @@ def test_publish_refuses_existing_tronko_without_replace(tmp_path, rcrux_repo):
     assert publish(*later, replace=True)["tronko_version"] == "v1.0.1"
 
 
+def test_publish_replaces_a_legacy_model_that_has_no_metadata(tmp_path, rcrux_repo):
+    """A 2023 model on main has no metadata.json: the release replaces it with nothing to compare."""
+    inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
+    origin = rcrux_repo["tronko"]
+    pointer = origin / "databases" / MARKER / "tronko.dvc"
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    pointer.write_text(
+        "outs:\n- md5: aa56aef0667b425c67cd3710e3dd065f.dir\n  path: tronko\n"
+        "meta:\n  tronko_release_version: v0.1.0\n  legacy_version: '2023-04-07'\n"
+    )
+    git(origin, "add", str(pointer))
+    git(origin, "commit", "-q", "-m", "legacy model")
+    meta = publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout, replace=True)
+    assert meta["tronko_version"] == "v1.0.0"
+
+
 def test_publish_branches_from_the_latest_origin_main(tmp_path, rcrux_repo):
     inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
     origin = rcrux_repo["tronko"]

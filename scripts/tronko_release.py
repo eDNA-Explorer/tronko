@@ -954,7 +954,8 @@ def publish(
             f"pass --replace to put {version} in its place"
         )
     previous = None
-    if base_pointer:
+    # A legacy model (published from the 2023 builds) has no metadata.json to compare with.
+    if base_pointer and "legacy_version" not in ((yaml.safe_load(base_pointer) or {}).get("meta") or {}):
         from dvc.api import DVCFileSystem
 
         with DVCFileSystem(str(repo), rev=base).open(f"{marker_path}/tronko/{METADATA_FILENAME}") as handle:
