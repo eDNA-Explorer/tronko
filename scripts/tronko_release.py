@@ -20,8 +20,8 @@ storage on both sides:
             The version is vX.Y.Z: X.Y is the version of the tronko code
             that built the tree (the VERSION file, which the build records
             in its settings), the same for every marker, and Z is the number
-            of the rcrux release it was built from (rcrux_number.py has the
-            rule). It is stamped into tronko.dvc as
+            registered for the rcrux code version it was built from
+            (RCRUX_NUMBERS in rcrux_number.py). It is stamped into tronko.dvc as
             meta.tronko_release_version, beside the rcrux tag the build came
             from.
 4. tag      Automatic: when the branch merges, the tronko repository's "Tag
@@ -33,7 +33,7 @@ Usage:
     python tronko_release.py publish --marker MARKER --build-dir DIR --inputs DIR/inputs.json \
         --build-log build.log --build-params params.json --tronko-checkout PATH \
         --tronko-sha <commit that built the tree, or set TRONKO_REF> \
-        [--rcrux-tags TAG,TAG,...] [--tronko-version v1.2.1] [--replace]
+        [--tronko-version v1.2.1] [--replace]
     python tronko_release.py tag --marker MARKER [--tronko-version v1.0.0] [--tronko-checkout PATH]
     python tronko_release.py add-lineage-taxids --marker MARKER --tronko-checkout PATH --work DIR
 
@@ -59,7 +59,7 @@ from pathlib import Path
 
 import yaml
 from lineage_taxids import TAXDUMP_FILES, TAXONOMY_RANKS, lineage_taxids_name, write_lineage_taxids
-from rcrux_number import TABLE_NAME, number_release, read_table, release_version, table_text
+from rcrux_number import rcrux_number, release_version
 from settings_id import settings_id
 
 SCHEMA_VERSION = "1.0"
@@ -180,8 +180,8 @@ def tronko_tag(marker: str, version: str) -> str:
     return f"{marker}_tronko_{check_version(version)}"
 
 
-# A version names the code that built the release and the rcrux release it was
-# built from (rcrux_number.py). It is stamped into tronko.dvc as
+# A version names the code that built the release and the rcrux code version it was
+# built from (RCRUX_NUMBERS in rcrux_number.py). It is stamped into tronko.dvc as
 # meta.tronko_release_version so the merge can be tagged from git alone.
 META_KEY = "tronko_release_version"
 
@@ -884,14 +884,11 @@ def publish(
     dry_run: bool = False,
     tronko_sha: str | None = None,
     base_branch: str = "main",
-    rcrux_tags: list[str] | None = None,
 ) -> dict:
     """Track a finished build in the tronko repository's DVC and commit it on a branch.
 
     The branch starts from the latest ``origin/<base_branch>``, whatever the
-    checkout had checked out. The version is named by ``rcrux_number`` from
-    the base branch's rcrux_releases.tsv and ``rcrux_tags`` (the marker's
-    rcrux-py tags), and the commit carries the table when it gains rows.
+    checkout had checked out. The version is named by ``rcrux_number``.
     If any step after the branch is created fails, the checkout is put back as
     it was, so publish can simply be rerun.
     """
@@ -917,9 +914,7 @@ def publish(
     pointer_path = f"{marker_path}/tronko.dvc"
     code = params["tronko_code_version"]
     rcrux_tag = inputs["rcrux_tag"]
-    table = read_table(file_at(repo, base, f"{marker_path}/{TABLE_NAME}"))
-    number, rows = number_release(table, rcrux_tags or [], marker, rcrux_tag)
-    version = release_version(code, number, version, marker, rcrux_tag)
+    version = release_version(code, rcrux_number(marker, rcrux_tag)[1], version, marker, rcrux_tag)
     # One tronko on one rcrux release is one version, so it is released once: the same
     # settings would be the same model, and other settings have no version to take.
     settings = settings_id([f"{k}={v}" for k, v in params["settings"].items()])
@@ -990,9 +985,6 @@ def publish(
         if dest.exists():
             shutil.rmtree(dest)
         dest.mkdir(parents=True)
-        if rows != table:
-            (repo / marker_path / TABLE_NAME).write_text(table_text(rows))
-            run(["git", "add", f"{marker_path}/{TABLE_NAME}"], cwd=repo)
         for name in published_files(build_dir, marker):
             shutil.copy2(build_dir / name, dest / name)
         shutil.copy2(build_log, dest / BUILD_LOG_FILENAME)
@@ -1123,14 +1115,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_pub.add_argument(
         "--tronko-version",
-        help="Names a release built from an rcrux release before v5, which has no number. "
-        "Otherwise not needed, and refused unless it is the version publish gives: the tronko "
-        "code version that built the tree, then the rcrux release's number (v1.2.3)",
-    )
-    p_pub.add_argument(
-        "--rcrux-tags",
-        help="Every rcrux-py tag of the marker, comma-separated. Needed when the base branch's "
-        f"{TABLE_NAME} has no row for the rcrux release (ops/release/launch.sh gives them)",
+        help="Not needed, and refused unless it is the version publish gives: the tronko "
+        "code version that built the tree, then the number registered for the rcrux "
+        "version (RCRUX_NUMBERS in rcrux_number.py), as v1.2.3",
     )
     p_pub.add_argument(
         "--tronko-sha",
@@ -1201,7 +1188,6 @@ def main(argv: list[str] | None = None) -> int:
                 args.dry_run,
                 args.tronko_sha,
                 args.base_branch,
-                args.rcrux_tags.split(",") if args.rcrux_tags else None,
             )
             if not args.dry_run:
                 print(
