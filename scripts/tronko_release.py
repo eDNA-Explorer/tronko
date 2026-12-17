@@ -655,7 +655,7 @@ def release_report(metadata: dict, build_dir: Path, build_log: Path, previous: d
     log = build_log.read_text(errors="replace").splitlines()
 
     cluster_sizes = [
-        int(m.group(1)) for line in log if (m := re.search(r"Launched cluster \d+ \(.* (\d+) seqs\)", line))
+        int(m.group(1)) for line in log if (m := re.search(r"Launched cluster \d+ \(.* (\d+) seqs, ", line))
     ]
     # A tree is under the sum-of-pairs threshold when tronko-build wanted to split it
     # and could not: every refused split, less the input clusters refused before any

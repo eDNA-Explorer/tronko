@@ -560,7 +560,7 @@ def test_release_report_passes_a_consistent_build_and_describes_it(tmp_path):
     # split into three, one of them under the threshold but too small to split, and
     # an input cluster too small to split at all.
     log.write_text(
-        "  Launched cluster 0 (PID 1, 2 seqs)\n"
+        "  Launched cluster 0 (PID 1, 2 seqs, 8 threads)\n"
         "SPscore: 0.050000\nSPscore: 0.200000\nSPscore: 0.300000\n"
         "SPscore:   writeNewick start (root=0, numspec=11)\n080000\n"
         "SPscore: -  createNewRoots: partition too small, returning early\n"
