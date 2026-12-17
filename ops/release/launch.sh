@@ -63,7 +63,7 @@
 #
 # The release's version is worked out here, before the build, and publish is
 # told it: the VERSION of the tronko of --ref, then the number of the rcrux
-# release (scripts/rcrux_number.py has the rule). A version already released is
+# code version (RCRUX_NUMBERS in scripts/rcrux_number.py). A version already released is
 # not built again. --replace is for a marker main already has a release of.
 #
 # Needs gcloud, openstack, gh, git, jq, openssl and python3; the js2-worker service account key at
@@ -301,25 +301,18 @@ SHA="$(gh api "repos/eDNA-Explorer/tronko/commits/$REF" --jq .sha 2> /dev/null)"
 tronko_file() { local out; out="$(gh api "repos/eDNA-Explorer/tronko/contents/$1?ref=$2" -H "Accept: application/vnd.github.raw" 2> /dev/null)" && printf '%s\n' "$out"; true; }
 CODE="$(tronko_file VERSION "$SHA")"
 [[ "$CODE" =~ ^[0-9]+\.[0-9]+$ ]] || die "tronko $REF has no VERSION like 1.2 to name the release for"
-# The image's publish must know --rcrux-tags, or the build ends at "unknown option".
-gh api "repos/eDNA-Explorer/tronko/contents/scripts/rcrux_number.py?ref=$SHA" > /dev/null 2>&1 \
-    || die "the tronko of $REF is from before releases were numbered by rcrux release (it has no scripts/rcrux_number.py); launch a later --ref"
-# The release is named here, before the build: the RefDB row carries the name and
-# publish is told it (scripts/rcrux_number.py), with the marker's rcrux tags to write
-# the table from. No tags and no table (404) are answers; any other failure is GitHub
-# out of reach: no guessing.
-RCRUX_TAGS="$(gh api --paginate "repos/eDNA-Explorer/rcrux-py/git/matching-refs/tags/${MARKER}_v" --jq '.[].ref' 2> /dev/null)" \
-    || die "could not read $MARKER's rcrux tags from GitHub to name the release"
-RCRUX_TAGS="$(sed 's#^refs/tags/##' <<< "$RCRUX_TAGS" | paste -sd, -)"
-TABLE="$(gh api "repos/eDNA-Explorer/tronko/contents/databases/$MARKER/rcrux_releases.tsv?ref=main" -H "Accept: application/vnd.github.raw" 2>&1)" \
-    || { [[ "$TABLE" == *"(HTTP 404)"* ]] && TABLE=""; } \
-    || die "could not read main's databases/$MARKER/rcrux_releases.tsv from GitHub to name the release"
-CHOSEN="$(python3 "$HERE/../../scripts/rcrux_number.py" --marker "$MARKER" --rcrux-tag "$RCRUX_TAG" --code "$CODE" \
-    --table <(printf '%s\n' "$TABLE") --tags "$RCRUX_TAGS" ${TRONKO_VERSION:+--tronko-version "$TRONKO_VERSION"})" || exit 1
-[ -n "$TRONKO_VERSION" ] || ARGS+=(--tronko-version "${CHOSEN% *}")
-TRONKO_VERSION="${CHOSEN% *}"
-ARGS+=(--rcrux-tags "$RCRUX_TAGS")
-echo "this release is $MARKER $TRONKO_VERSION (rcrux release ${CHOSEN#* } of this marker)"
+# An image from before RCRUX_NUMBERS would have publish ask for --rcrux-tags and stop there.
+NUMBERS="$(tronko_file scripts/rcrux_number.py "$SHA")"
+grep -q RCRUX_NUMBERS <<< "$NUMBERS" \
+    || die "the tronko of $REF is from before releases were numbered by RCRUX_NUMBERS (scripts/rcrux_number.py); launch a later --ref"
+# The release is named here, before the build, by the image's own registry, the one
+# publish checks it against: the RefDB row carries the name and publish is told it.
+CHOSEN="$(python3 - --marker "$MARKER" --rcrux-tag "$RCRUX_TAG" --code "$CODE" \
+    ${TRONKO_VERSION:+--tronko-version "$TRONKO_VERSION"} <<< "$NUMBERS")" || exit 1
+read -r CHOSEN_VERSION RCRUX_CODE RCRUX_NUMBER <<< "$CHOSEN"
+[ -n "$TRONKO_VERSION" ] || ARGS+=(--tronko-version "$CHOSEN_VERSION")
+TRONKO_VERSION="$CHOSEN_VERSION"
+echo "this release is $MARKER $TRONKO_VERSION (rcrux $RCRUX_CODE, registered as $RCRUX_NUMBER)"
 # A version is released once, and publish refuses the second: say so before the build,
 # not after. It is taken by its tag, or by main's pointer (merged, its tag still to come).
 MAINS="$(tronko_file "databases/$MARKER/tronko.dvc" main)"

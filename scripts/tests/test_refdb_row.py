@@ -580,14 +580,10 @@ def test_the_row_goes_to_prod_unless_told_otherwise(tmp_path, key_file):
     assert f"would give {MARKER} {VERSION} its row in RefDB (staging)" in result.stdout
 
 
-# gh for a marker with releases: main's table numbers its first two rcrux releases, a
-# third is tagged since, and main carries tronko 2.0 on the first.
+# gh for a marker with releases: main carries tronko 2.0 on the first.
 LATER = [f"{MARKER}_v5.1.1", f"{MARKER}_v5.2.1"]
 RELEASED = (
     r"""case "$*" in
-    *"/rcrux-py/git/matching-refs/tags/%(m)s_v"*)
-        printf 'refs/tags/%%s\n' %(m)s_v5.2.1 %(m)s_v5.0.1 %(m)s_v5.1.1; exit ;;
-    *"/rcrux_releases.tsv?ref=main"*) printf 'rcrux_tag\tnumber\n%(m)s_v5.0.1\t0\n%(m)s_v5.1.1\t1\n'; exit ;;
     *"/tronko.dvc?ref=main"*)
         printf 'outs: []\nmeta:\n  tronko_release_version: v2.0.0\n  rcrux_tag: %(m)s_v5.0.1\n'; exit ;;
 esac
@@ -598,7 +594,7 @@ esac
 
 
 def test_the_row_is_named_the_way_publish_names_the_release(tmp_path, key_file, refdb):
-    """Without --tronko-version: the tronko of --ref, then the rcrux release's number."""
+    """Without --tronko-version: the tronko of --ref, then the number registered for the rcrux version."""
     folder = state(tmp_path, "TRONKO_RELEASE failed\n")
 
     result, user_data = launch(
@@ -608,14 +604,14 @@ def test_the_row_is_named_the_way_publish_names_the_release(tmp_path, key_file, 
         refdb=True,
     )  # fmt: skip
 
-    assert f"this release is {MARKER} v2.0.1 (rcrux release 1 of this marker)" in result.stdout
+    assert f"this release is {MARKER} v2.0.1 (rcrux 5.1, registered as 1)" in result.stdout
     assert refdb.versions[-1]["version"] == "v2.0.1"
     # Publish is told the same version, so the release cannot come out as another.
     assert "--tronko-version v2.0.1" in user_data.read_text()
 
 
-def test_a_later_tronko_keeps_the_rcrux_releases_number(tmp_path, key_file, refdb):
-    """tronko 3.0 on the marker's third rcrux release is v3.0.2, not v3.0.0."""
+def test_a_later_tronko_keeps_the_registered_number(tmp_path, key_file, refdb):
+    """tronko 3.0 on rcrux 5.2 is v3.0.2, not v3.0.0."""
     folder = state(tmp_path, "TRONKO_RELEASE failed\n")
 
     result, _ = launch(
@@ -625,11 +621,11 @@ def test_a_later_tronko_keeps_the_rcrux_releases_number(tmp_path, key_file, refd
         refdb=True,
     )  # fmt: skip
 
-    assert f"this release is {MARKER} v3.0.2 (rcrux release 2 of this marker)" in result.stdout
+    assert f"this release is {MARKER} v3.0.2 (rcrux 5.2, registered as 2)" in result.stdout
     assert refdb.versions[-1]["version"] == "v3.0.2"
 
 
-def test_a_markers_first_v5_rcrux_release_is_number_zero(tmp_path, key_file, refdb):
+def test_rcrux_5_0_is_number_zero(tmp_path, key_file, refdb):
     folder = state(tmp_path, "TRONKO_RELEASE failed\n")
 
     result, _ = launch(
@@ -639,25 +635,8 @@ def test_a_markers_first_v5_rcrux_release_is_number_zero(tmp_path, key_file, ref
         refdb=True,
     )  # fmt: skip
 
-    assert f"this release is {MARKER} v2.0.0 (rcrux release 0 of this marker)" in result.stdout
+    assert f"this release is {MARKER} v2.0.0 (rcrux 5.0, registered as 0)" in result.stdout
     assert refdb.versions[-1]["version"] == "v2.0.0"
-
-
-@pytest.mark.parametrize("unread", ["/rcrux-py/git/matching-refs/", "/rcrux_releases.tsv"])
-def test_a_release_is_not_named_when_github_cannot_be_read(tmp_path, key_file, refdb, unread):
-    """Without the marker's rcrux tags or main's table the number is a guess."""
-    gh = f'case "$*" in *"{unread}"*) echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1 ;; esac\n' + RELEASED
-
-    result, user_data = launch(
-        tmp_path, key_file, "--replace", "--rcrux-tag", LATER[0],
-        stubs={"gh": gh},
-        env={"REFDB_API_URL": refdb.url, "REFDB_API_KEY": KEY},
-        refdb=True,
-    )  # fmt: skip
-
-    assert result.returncode == 1
-    assert "could not read" in result.stderr and "from GitHub to name the release" in result.stderr
-    assert refdb.writes == [] and not user_data.exists()
 
 
 def test_a_release_that_cannot_be_named_is_not_launched(tmp_path, key_file, refdb):

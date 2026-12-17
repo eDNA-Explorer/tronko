@@ -16,11 +16,6 @@ RCRUX_TAG = f"{MARKER}_v5.0.1"
 LATER_RCRUX_TAG = f"{MARKER}_v5.1.1"
 
 
-def publish(*args, **kwargs) -> dict:
-    """tr.publish, given the marker's rcrux tags as the launcher gives them."""
-    return tr.publish(*args, **{"rcrux_tags": [RCRUX_TAG, LATER_RCRUX_TAG], **kwargs})
-
-
 def git(cwd: Path, *args: str) -> str:
     return subprocess.run(
         ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
@@ -260,9 +255,9 @@ def test_fetch_publish_tag_round_trip_reads_rcrux_and_publishes_to_tronko(tmp_pa
 
     missing = tmp_path / "missing.json"
     with pytest.raises(ValueError, match="not found"):
-        publish(MARKER, build, work / "inputs.json", log, missing, "v1.0.0", checkout)
+        tr.publish(MARKER, build, work / "inputs.json", log, missing, "v1.0.0", checkout)
 
-    meta = publish(MARKER, build, work / "inputs.json", log, params, "v1.0.0", checkout)
+    meta = tr.publish(MARKER, build, work / "inputs.json", log, params, "v1.0.0", checkout)
     assert meta["build_params"] == json.loads(write_params(tmp_path).read_text())
     published = checkout / "databases" / MARKER / "tronko"
     assert json.loads((published / "build_params.json").read_text()) == meta["build_params"]
@@ -319,14 +314,14 @@ def _later_inputs(tmp_path: Path, inputs: Path) -> Path:
 def test_publish_refuses_existing_tronko_without_replace(tmp_path, rcrux_repo):
     inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
     params = write_params(tmp_path)
-    publish(MARKER, build, inputs, log, params, None, checkout)
+    tr.publish(MARKER, build, inputs, log, params, None, checkout)
     _merge_into_origin(rcrux_repo["tronko"], checkout, f"publish/{MARKER}-tronko-v1.0.0")
     git(checkout, "checkout", "-q", "main")
     later = (MARKER, build, _later_inputs(tmp_path, inputs), log, params, None, checkout)
     with pytest.raises(ValueError, match=r"v1\.0\.0\); pass --replace to put v1\.0\.1 in its place"):
-        publish(*later)
+        tr.publish(*later)
     # With --replace, the same tronko code on the marker's next rcrux release.
-    assert publish(*later, replace=True)["tronko_version"] == "v1.0.1"
+    assert tr.publish(*later, replace=True)["tronko_version"] == "v1.0.1"
 
 
 def test_publish_replaces_a_legacy_model_that_has_no_metadata(tmp_path, rcrux_repo):
@@ -354,7 +349,7 @@ def test_publish_branches_from_the_latest_origin_main(tmp_path, rcrux_repo):
     git(origin, "add", "NEWS.md")
     git(origin, "commit", "-q", "-m", "later work on main")
     git(checkout, "checkout", "-q", "-b", "someone-elses-branch")
-    publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
+    tr.publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
     assert (checkout / "NEWS.md").exists()
     assert git(checkout, "rev-parse", "HEAD~1") == git(origin, "rev-parse", "main")
 
@@ -373,13 +368,13 @@ def test_a_failed_publish_rolls_back_and_retries_at_the_same_version(
     monkeypatch.setattr(tr, "run", failing_push)
     monkeypatch.setattr(tr, "PUSH_RETRY_SECONDS", 0)
     with pytest.raises(RuntimeError, match="no credentials"):
-        publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
+        tr.publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
     monkeypatch.setattr(tr, "run", real_run)
     assert git(checkout, "rev-parse", "--abbrev-ref", "HEAD") == "main"
     leftovers = git(checkout, "status", "--porcelain", "--ignored").splitlines()
     assert [line for line in leftovers if not line.startswith("!! .dvc/")] == []
     assert git(checkout, "branch", "--list", f"publish/{MARKER}-tronko-*") == ""
-    meta = publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
+    meta = tr.publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
     assert meta["tronko_version"] == "v1.0.0"
 
 
@@ -397,7 +392,7 @@ def test_publish_pushes_again_after_a_failed_upload(tmp_path, rcrux_repo, monkey
 
     monkeypatch.setattr(tr, "run", flaky_push)
     monkeypatch.setattr(tr, "PUSH_RETRY_SECONDS", 0)
-    meta = publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
+    meta = tr.publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
     assert [command[-1].rsplit("/", 1)[1] for command in pushes] == ["tronko.dvc", "tronko.dvc", "tronko_holdout.dvc"]
     assert meta["tronko_version"] == "v1.0.0"
 
@@ -409,7 +404,7 @@ def test_publish_requires_the_tronko_commit(tmp_path, rcrux_repo, monkeypatch, e
     if env:
         monkeypatch.setenv("TRONKO_REF", env)
     with pytest.raises(ValueError, match="tronko"):
-        publish(
+        tr.publish(
             MARKER, build, inputs, log, write_params(tmp_path), None, checkout, tronko_sha=arg
         )
 
@@ -417,7 +412,7 @@ def test_publish_requires_the_tronko_commit(tmp_path, rcrux_repo, monkeypatch, e
 def test_publish_records_an_explicit_tronko_commit(tmp_path, rcrux_repo, monkeypatch):
     inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
     monkeypatch.delenv("TRONKO_REF", raising=False)
-    meta = publish(
+    meta = tr.publish(
         MARKER, build, inputs, log, write_params(tmp_path), None, checkout, tronko_sha="cbe20c3"
     )
     assert meta["tronko_sha"] == "cbe20c3"
@@ -450,7 +445,7 @@ def _publish_ready(tmp_path, rcrux_repo):
 
 def test_publish_picks_the_version_and_stamps_the_pointer(tmp_path, rcrux_repo):
     inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
-    meta = publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
+    meta = tr.publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
     assert meta["tronko_version"] == "v1.0.0"
     pointer = (checkout / "databases" / MARKER / "tronko.dvc").read_text()
     assert tr.read_pointer_version(pointer) == "v1.0.0"
@@ -460,63 +455,33 @@ def test_publish_picks_the_version_and_stamps_the_pointer(tmp_path, rcrux_repo):
     assert pointer in git(checkout, "show", f"HEAD:databases/{MARKER}/tronko.dvc") + "\n"
 
 
-def test_publish_writes_the_table_that_numbers_the_rcrux_releases(tmp_path, rcrux_repo):
-    inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
-    table = f"databases/{MARKER}/rcrux_releases.tsv"
-    publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
-    # every v5 rcrux tag the marker has, in the release commit
-    assert git(checkout, "show", f"HEAD:{table}") == f"rcrux_tag\tnumber\n{RCRUX_TAG}\t0\n{LATER_RCRUX_TAG}\t1"
-    _merge_into_origin(rcrux_repo["tronko"], checkout, f"publish/{MARKER}-tronko-v1.0.0")
-    git(checkout, "checkout", "-q", "main")
-
-    # Main's table has the row now, so no tags are needed, and the commit leaves the table alone.
-    later = _later_inputs(tmp_path, inputs)
-    meta = tr.publish(MARKER, build, later, log, write_params(tmp_path), None, checkout, replace=True)
-    assert meta["tronko_version"] == "v1.0.1"
-    assert table not in git(checkout, "show", "--name-only", "--format=")
-
-
 def test_publish_names_tronko_3_on_the_third_rcrux_release_v3_0_2(tmp_path, rcrux_repo):
-    """The number is the rcrux release's, whatever tronko code built from it."""
+    """The number is the rcrux version's, whatever tronko code built from it."""
     inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
     third = f"{MARKER}_v5.2.1"
     inputs.write_text(json.dumps(json.loads(inputs.read_text()) | {"rcrux_tag": third}))
-    meta = publish(
-        MARKER, build, inputs, log, write_params(tmp_path, code="3.0"), None, checkout,
-        rcrux_tags=[third, RCRUX_TAG, LATER_RCRUX_TAG],
-    )  # fmt: skip
+    meta = tr.publish(MARKER, build, inputs, log, write_params(tmp_path, code="3.0"), None, checkout)
     assert meta["tronko_tag"] == f"{MARKER}_tronko_v3.0.2"
-
-
-def test_publish_does_not_guess_a_number_without_the_rcrux_tags(tmp_path, rcrux_repo):
-    inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
-    with pytest.raises(ValueError, match="has no row in .*--rcrux-tags"):
-        tr.publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
 
 
 def test_publish_refuses_a_version_of_other_code(tmp_path, rcrux_repo):
     inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
     with pytest.raises(ValueError, match="not a v1.0"):
-        publish(MARKER, build, inputs, log, write_params(tmp_path), "v2.0.0", checkout)
+        tr.publish(MARKER, build, inputs, log, write_params(tmp_path), "v2.0.0", checkout)
 
 
 def test_publish_refuses_a_version_that_is_not_the_rcrux_releases_number(tmp_path, rcrux_repo):
     inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
-    with pytest.raises(ValueError, match=rf"v1\.0\.4 is not v1\.0\.0: {RCRUX_TAG} is rcrux release 0"):
-        publish(MARKER, build, inputs, log, write_params(tmp_path), "v1.0.4", checkout)
-    assert publish(MARKER, build, inputs, log, write_params(tmp_path), "v1.0.0", checkout)
+    with pytest.raises(ValueError, match=rf"v1\.0\.4 is not v1\.0\.0: {RCRUX_TAG} is rcrux version number 0"):
+        tr.publish(MARKER, build, inputs, log, write_params(tmp_path), "v1.0.4", checkout)
+    assert tr.publish(MARKER, build, inputs, log, write_params(tmp_path), "v1.0.0", checkout)
 
 
-def test_an_rcrux_release_before_v5_needs_the_version_given(tmp_path, rcrux_repo):
+def test_an_unregistered_rcrux_version_is_refused(tmp_path, rcrux_repo):
     inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
-    old = f"{MARKER}_v4.2.0"
-    inputs.write_text(json.dumps(json.loads(inputs.read_text()) | {"rcrux_tag": old}))
-    args = (MARKER, build, inputs, log, write_params(tmp_path))
-    with pytest.raises(ValueError, match="not a v5 rcrux release .* give --tronko-version"):
-        publish(*args, None, checkout)
-    # Named by hand, and it gets no row: the table numbers v5 releases only.
-    assert publish(*args, "v1.0.7", checkout)["tronko_version"] == "v1.0.7"
-    assert not (checkout / "databases" / MARKER / "rcrux_releases.tsv").exists()
+    inputs.write_text(json.dumps(json.loads(inputs.read_text()) | {"rcrux_tag": f"{MARKER}_v4.2.0"}))
+    with pytest.raises(ValueError, match="register its version in RCRUX_NUMBERS"):
+        tr.publish(MARKER, build, inputs, log, write_params(tmp_path), "v1.0.7", checkout)
 
 
 def _released(checkout: Path, version: str) -> None:
@@ -526,59 +491,37 @@ def _released(checkout: Path, version: str) -> None:
     git(checkout, "tag", f"{MARKER}_tronko_{version}")
 
 
-def test_publish_refuses_a_version_whose_tag_is_another_rcrux_releases(tmp_path, rcrux_repo):
-    inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
-    old = tmp_path / "old_inputs.json"
-    old.write_text(json.dumps(json.loads(inputs.read_text()) | {"rcrux_tag": f"{MARKER}_v4.2.0"}))
-    publish(MARKER, build, old, log, write_params(tmp_path), "v1.0.0", checkout)  # named by hand
-    _released(checkout, "v1.0.0")
-    with pytest.raises(ValueError, match=f"{MARKER}_tronko_v1.0.0 already exists, built from {MARKER}_v4.2.0"):
-        publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
-
-
-def test_an_rcrux_release_before_v5_is_released_once_under_a_tronko_too(tmp_path, rcrux_repo):
-    """Another version given by hand is not a way to release it twice."""
-    inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
-    inputs.write_text(json.dumps(json.loads(inputs.read_text()) | {"rcrux_tag": f"{MARKER}_v4.2.0"}))
-    publish(MARKER, build, inputs, log, write_params(tmp_path), "v1.0.7", checkout)
-    _released(checkout, "v1.0.7")
-    with pytest.raises(ValueError, match="v1.0.7 was already built by tronko 1.0"):
-        publish(MARKER, build, inputs, log, write_params(tmp_path), "v1.0.8", checkout)
-    with pytest.raises(ValueError, match="v1.0.7 is tronko 1.0 on .* other settings"):
-        publish(MARKER, build, inputs, log, write_params(tmp_path, "0.2"), "v1.0.8", checkout)
-
-
 def test_publish_refuses_a_model_this_tronko_already_built(tmp_path, rcrux_repo):
     inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
-    publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
+    tr.publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
     git(checkout, "checkout", "-q", "main")
     git(checkout, "merge", "-q", "--no-ff", "-m", "merge", f"publish/{MARKER}-tronko-v1.0.0")
     git(checkout, "tag", f"{MARKER}_tronko_v1.0.0")
     again = (MARKER, build, inputs, log)
     with pytest.raises(ValueError, match="v1.0.0 was already built by tronko 1.0 from"):
-        publish(*again, write_params(tmp_path), None, checkout, replace=True)
+        tr.publish(*again, write_params(tmp_path), None, checkout, replace=True)
     # Other settings would be the same version: one tronko on one rcrux release.
     with pytest.raises(ValueError, match=r"_tronko_v1\.0\.0 is tronko 1\.0 on .* other settings.*new tronko VERSION"):
-        publish(*again, write_params(tmp_path, "0.2"), None, checkout, replace=True)
+        tr.publish(*again, write_params(tmp_path, "0.2"), None, checkout, replace=True)
     # A new tronko code version is another release of the same rcrux release.
-    meta = publish(*again, write_params(tmp_path, "0.2", code="1.1"), None, checkout, replace=True)
+    meta = tr.publish(*again, write_params(tmp_path, "0.2", code="1.1"), None, checkout, replace=True)
     assert meta["tronko_version"] == "v1.1.0"
 
 
 def test_publish_refuses_other_settings_for_a_release_merged_but_not_tagged(tmp_path, rcrux_repo):
     inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
-    publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
+    tr.publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
     _merge_into_origin(rcrux_repo["tronko"], checkout, f"publish/{MARKER}-tronko-v1.0.0")
     git(checkout, "checkout", "-q", "main")
     with pytest.raises(ValueError, match=r"origin/main's .* v1\.0\.0 is tronko 1\.0 on .* other settings"):
-        publish(MARKER, build, inputs, log, write_params(tmp_path, "0.2"), None, checkout, replace=True)
+        tr.publish(MARKER, build, inputs, log, write_params(tmp_path, "0.2"), None, checkout, replace=True)
 
 
 def test_tag_changed_tags_a_merged_release_once(tmp_path, rcrux_repo):
     """What the Tag tronko releases workflow runs on a push to main."""
     inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
     before = git(checkout, "rev-parse", "main")
-    publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
+    tr.publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
     git(checkout, "checkout", "-q", "main")
     git(checkout, "merge", "-q", "--no-ff", "-m", "merge", f"publish/{MARKER}-tronko-v1.0.0")
     assert tr.tag_changed(checkout, before, "main", push=False) == [f"{MARKER}_tronko_v1.0.0"]
@@ -650,7 +593,7 @@ def test_release_report_leads_with_failed_checks(tmp_path):
 
 def test_publish_puts_the_report_in_the_commit_the_pr_is_made_from(tmp_path, rcrux_repo):
     inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
-    publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
+    tr.publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)
     assert git(checkout, "log", "-1", "--format=%s").startswith(f"Publish {MARKER} tronko v1.0.0")
     assert "## Taxonomy" in git(checkout, "log", "-1", "--format=%b")
 
@@ -823,7 +766,7 @@ def test_add_lineage_taxids_adds_the_table_to_a_published_release(tmp_path, rcru
     (build / f"{MARKER}_taxids.txt").write_text("a\t106\nb\t105\n")
     log = tmp_path / "build.log"
     log.write_text("tronko-build -y -u 0.1\n")
-    publish(MARKER, build, work / "inputs.json", log, write_params(tmp_path), "v1.0.0", checkout)
+    tr.publish(MARKER, build, work / "inputs.json", log, write_params(tmp_path), "v1.0.0", checkout)
     pointer = checkout / "databases" / MARKER / "tronko.dvc"
     before = pointer.read_text()
     subprocess.run(["rm", "-rf", str(checkout / "databases" / MARKER / "tronko"), str(checkout / ".dvc" / "cache")], check=True)

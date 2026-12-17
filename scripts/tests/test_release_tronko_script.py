@@ -157,7 +157,7 @@ def run(env, *extra: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             "bash", str(env["tronko"] / "scripts" / "release_tronko.sh"),
-            "--marker", MARKER, "--rcrux-tag", RCRUX_TAG, "--rcrux-tags", RCRUX_TAG,
+            "--marker", MARKER, "--rcrux-tag", RCRUX_TAG,
             "--tronko-checkout", str(env["checkout"]), "--rcrux-repo", str(env["origin"]),
             "--work", str(env["tmp"] / "work"), "--threads", "2", *extra,
             "--set", "ASSIGNMENT_CHECK_READS_PER_QUERY=0",

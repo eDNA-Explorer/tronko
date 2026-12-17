@@ -279,20 +279,19 @@ def test_a_manifest_missing_from_the_cache_uploads_nothing(release, tmp_path):
 # launch.sh's own commands, standing in for the cloud: the VM is "created" by
 # keeping its user data, and is found powered off with a failed build. GitHub has
 # tronko 2.0, no release of the marker, and the marker's first v5 rcrux release
-# (beside an older one, and one of a marker with a longer name).
+# (and this checkout's scripts/rcrux_number.py, or the file IMAGE_NUMBERS names).
 STUBS = {
     "gcloud": 'case "$*" in *print-access-token*) echo registry-token ;; esac',
     "curl": "exit 0",
     "gh": r"""case "$*" in
     *"/tronko/contents/VERSION"*) echo 2.0 ;;
-    *"/rcrux-py/git/matching-refs/tags/%(m)s_v"*)
-        printf 'refs/tags/%%s\n' %(m)s_v1.0.0 %(m)s_v2_v5.0.0 %(m)s_v5.0.1 ;;
+    *"/tronko/contents/scripts/rcrux_number.py"*) cat "${IMAGE_NUMBERS:-%(numbers)s}" ;;
     *"/tronko/git/matching-refs/"*) ;;
     *"/tronko/contents/databases/"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
     *"/commits/"*) echo 0123456789abcdef0123456789abcdef01234567 ;;
     *) echo "outs: []" ;;
 esac"""
-    % {"m": MARKER},
+    % {"m": MARKER, "numbers": REPO / "scripts" / "rcrux_number.py"},
     "openstack": r"""case "$*" in
     "server create "*)
         echo "$*" > "$CAPTURED.create"
@@ -392,36 +391,38 @@ def test_launch_names_the_release_for_its_rcrux_release_and_tells_publish(tmp_pa
     """With or without a RefDB row: tronko 2.0 on the marker's first v5 rcrux release."""
     result, user_data = launch(tmp_path, key_file)
 
-    assert f"this release is {MARKER} v2.0.0 (rcrux release 0 of this marker)" in result.stdout
-    # Publish is told the version, and the rcrux tags to write the table from.
+    assert f"this release is {MARKER} v2.0.0 (rcrux 5.0, registered as 0)" in result.stdout
+    # Publish is told the version.
     line = next(line for line in user_data.read_text().splitlines() if line.startswith("ARGS=("))
     args = bash(f"{line}\nprintf '%s\\n' \"${{ARGS[@]}}\"").stdout.splitlines()
-    assert args[-4:] == ["--tronko-version", "v2.0.0", "--rcrux-tags", f"{MARKER}_v1.0.0,{MARKER}_v2_v5.0.0,{RCRUX_TAG}"]
+    assert args[-2:] == ["--tronko-version", "v2.0.0"]
 
 
-def test_launch_refuses_a_version_that_is_not_the_rcrux_releases_number(tmp_path, key_file):
+def test_launch_refuses_a_version_that_is_not_the_registered_number(tmp_path, key_file):
     result, user_data = launch(tmp_path, key_file, "--tronko-version", "v2.0.3")
-    assert f"v2.0.3 is not v2.0.0: {RCRUX_TAG} is rcrux release 0" in result.stderr
+    assert f"v2.0.3 is not v2.0.0: {RCRUX_TAG} is rcrux version number 0" in result.stderr
     assert result.returncode == 1 and not user_data.exists()
 
     result, user_data = launch(tmp_path, key_file, "--tronko-version", "v2.0.0")
     assert user_data.read_text().count("--tronko-version") == 1
 
 
-def test_launch_from_an_rcrux_release_before_v5_needs_the_version_given(tmp_path, key_file):
-    old = ("--rcrux-tag", f"{MARKER}_v1.0.0")
-    result, user_data = launch(tmp_path, key_file, *old)
-    assert "not a v5 rcrux release" in result.stderr and "give --tronko-version" in result.stderr
-    assert result.returncode == 1 and not user_data.exists()
-
-    result, user_data = launch(tmp_path, key_file, *old, "--tronko-version", "v2.0.7")
-    assert f"this release is {MARKER} v2.0.7 (rcrux release none of this marker)" in result.stdout
-    assert user_data.exists()
+def test_launch_refuses_an_unregistered_rcrux_version(tmp_path, key_file):
+    for tag in (f"{MARKER}_v1.0.0", f"{MARKER}_v5.4.0"):
+        result, user_data = launch(tmp_path, key_file, "--rcrux-tag", tag, "--tronko-version", "v2.0.7")
+        assert "register its version in RCRUX_NUMBERS" in result.stderr
+        assert result.returncode == 1 and not user_data.exists()
 
 
-def test_launch_refuses_an_rcrux_tag_the_marker_does_not_have(tmp_path, key_file):
-    result, user_data = launch(tmp_path, key_file, "--rcrux-tag", f"{MARKER}_v5.4.0")
-    assert "is not among the rcrux tags" in result.stderr
+def test_launch_numbers_the_release_by_the_images_registry(tmp_path, key_file):
+    """main may register an rcrux version the --ref image does not: publish would refuse it after the build."""
+    numbers = tmp_path / "rcrux_number.py"
+    numbers.write_text((REPO / "scripts" / "rcrux_number.py").read_text().replace('"5.1": 1, "5.2": 2', ""))
+    assert '"5.2"' not in numbers.read_text()
+    result, user_data = launch(
+        tmp_path, key_file, "--rcrux-tag", f"{MARKER}_v5.2.1", env={"IMAGE_NUMBERS": str(numbers)}
+    )
+    assert "register its version in RCRUX_NUMBERS" in result.stderr
     assert result.returncode == 1 and not user_data.exists()
 
 
@@ -438,10 +439,10 @@ def test_launch_refuses_a_version_that_is_released_already(tmp_path, key_file):
     result, user_data = launch(tmp_path, key_file, "--set", "SP_THRESHOLD=0.42", stubs={"gh": gh})
     assert "a settings change needs a new tronko VERSION" in result.stderr and not user_data.exists()
 
-    # Whatever the tag was built from (a version given by hand for an old rcrux release).
-    other = gh.replace(RCRUX_TAG + r"\n", f"{MARKER}_v4.0.0" + r"\n")
+    # Whatever the tag was built from (built from another rcrux tag).
+    other = gh.replace(RCRUX_TAG + r"\n", f"{MARKER}_v5.1.1" + r"\n")
     result, user_data = launch(tmp_path, key_file, stubs={"gh": other})
-    assert f"is released already, built from {MARKER}_v4.0.0;" in result.stderr and not user_data.exists()
+    assert f"is released already, built from {MARKER}_v5.1.1;" in result.stderr and not user_data.exists()
 
     # Merged with its tag still to come: main's pointer is the release.
     merged = gh.replace(f"ref={MARKER}_tronko_v2.0.0", "ref=main")
@@ -455,9 +456,9 @@ def test_launch_refuses_a_version_that_is_released_already(tmp_path, key_file):
 
 def test_launch_refuses_a_ref_from_before_rcrux_release_numbering(tmp_path, key_file):
     """Its image would stop at --rcrux-tags, with the VM and the RefDB row made."""
-    gh = 'case "$*" in *"/scripts/rcrux_number.py"*) exit 1 ;; esac\n' + STUBS["gh"]
+    gh = 'case "$*" in *"/scripts/rcrux_number.py"*) echo "TABLE_NAME = 1"; exit ;; esac\n' + STUBS["gh"]
     result, user_data = launch(tmp_path, key_file, stubs={"gh": gh})
-    assert "from before releases were numbered by rcrux release" in result.stderr
+    assert "from before releases were numbered by RCRUX_NUMBERS" in result.stderr
     assert result.returncode == 1 and not user_data.exists()
 
 

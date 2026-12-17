@@ -18,7 +18,7 @@
 #   publish  tronko_release.py publish: dvc push -r tronko, commit on a publish
 #            branch of a second tronko checkout; merging it tags
 #            <marker>_tronko_<version> in the tronko repository
-#            (scripts/rcrux_number.py says how the version is named)
+#            (the last number comes from RCRUX_NUMBERS in scripts/rcrux_number.py)
 #
 # Settings come from scripts/tronko_build.conf, then
 # scripts/tronko_build.d/<marker>.conf if it exists, then each --config FILE
@@ -30,7 +30,7 @@
 #       --tronko-checkout ~/tronko-release [--work DIR] [--steps fetch,build,publish] \
 #       [--config FILE]... [--set KEY=VALUE]... [--threads N] \
 #       [--sp-threshold 0.1 | --min-leaf 500] [--cluster-cutoff N] \
-#       [--rcrux-tags TAG,TAG,...] [--tronko-version v1.2.1] [--replace] [--push]
+#       [--tronko-version v1.2.1] [--replace] [--push]
 #       [--print-config]
 #
 # Needs on PATH: famsa, the tree tool (VeryFastTree, FastTree or
@@ -105,7 +105,7 @@ while [ $# -gt 0 ]; do
         --cluster-cutoff) OVERRIDES+=("set:CLUSTER_CUTOFF=$2"); shift 2 ;;
         --sp-threshold) OVERRIDES+=("set:PARTITION=sum_of_pairs" "set:SP_THRESHOLD=$2"); shift 2 ;;
         --min-leaf) OVERRIDES+=("set:PARTITION=min_leaf" "set:MIN_LEAF=$2"); shift 2 ;;
-        --tronko-version | --rcrux-tags) PUBLISH_OPTS+=("$1" "$2"); shift 2 ;;
+        --tronko-version) PUBLISH_OPTS+=("$1" "$2"); shift 2 ;;
         --replace) PUBLISH_OPTS+=(--replace); shift ;;
         --push) PUBLISH_OPTS+=(--push-branch); shift ;;
         --print-config) PRINT_CONFIG=1; shift ;;
