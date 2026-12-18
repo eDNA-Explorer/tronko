@@ -15,6 +15,10 @@
 #   launch.sh list           the release VMs and their states
 #   launch.sh logs NAME      a VM's console: the build's output so far
 #   launch.sh wait NAME      wait for a VM; open its PR and delete it, or show why it failed
+#   launch.sh resume NAME [--volume GB]
+#                            start a failed build again where it stopped: a new VM
+#                            of the same name and flavor on the old one's disk,
+#                            grown to GB first if given
 #   launch.sh delete NAME    delete a VM and its disk
 #
 # OPTIONS are scripts/release_tronko.sh's (--set KEY=VALUE, --sp-threshold,
@@ -33,12 +37,20 @@
 # DVC objects it is on the DVC remote (files/md5/...), under UPLOAD_TO (default
 # gs://edna-explorer-ref-dbs/tronko-databases); --no-upload leaves that out.
 # The VM gets no Google credential for it: this script signs an upload policy
-# for that folder with the js2-worker key, good for UPLOAD_HOURS (default 48,
-# which has to outlast the build), and the VM uploads with it. Whoever reads
-# the VM's user data in that time can write any object under that folder. A
-# copy that fails does not fail the release: "wait" says so after it opens the
-# PR. "wait" always says what became of the copy: copied, failed, did not run,
-# or not asked for.
+# for that folder with the js2-worker key, good for UPLOAD_HOURS (default 168,
+# a week, which has to outlast the build), and the VM uploads with it. Whoever
+# reads the VM's user data in that time can write any object under that folder.
+# A copy that fails does not fail the release: "wait" then copies the release
+# from the DVC remote itself (with dvc and the Jetstream S3 keys), and says so if
+# that fails too. "wait" always says what became of the copy: copied, failed,
+# did not run, or not asked for.
+#
+# A build that stops, a disk that fills or a VM that hangs, leaves its VM powered
+# off with the work on its disk. "resume" deletes that VM but not its disk, grows
+# the disk if asked, and boots a new VM of the same name from it, with a fresh
+# upload policy: the build skips what it finished (clustering, the cluster trees,
+# tronko-build) with the image it started with, so the release is still one
+# commit's. Only a VM launched since resume existed can be resumed.
 #
 # The release gets its row in RefDB before the VM exists, and "wait" marks it
 # when the VM is done (scripts/refdb_row.py). The row is what the admin offers
@@ -83,7 +95,7 @@ VOLUME="${VOLUME:-300}"
 VM_IMAGE="${VM_IMAGE:-Featured-Ubuntu22}"  # has Docker
 NETWORK="${NETWORK:-auto_allocated_network}"
 UPLOAD_TO="${UPLOAD_TO:-gs://edna-explorer-ref-dbs/tronko-databases}"
-UPLOAD_HOURS="${UPLOAD_HOURS:-48}"
+UPLOAD_HOURS="${UPLOAD_HOURS:-168}"
 REGISTRY=northamerica-northeast2-docker.pkg.dev/edna-explorer-shared/jetstream2-images
 
 # RefDB's address and key for the row of a release. $1 is the address a VM was
@@ -110,6 +122,44 @@ delete() {
     volumes="$(openstack server show "$1" -f json -c volumes_attached | jq -r '.volumes_attached[].id')"
     openstack server delete --wait "$1"
     [ -z "$volumes" ] || openstack volume delete $volumes
+}
+
+# The bucket, folder and address UPLOAD_TO names, and a check of UPLOAD_HOURS.
+upload_destination() {
+    [[ "$UPLOAD_TO" =~ ^gs://([a-z0-9][a-z0-9._-]*)/([A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*)/?$ ]] \
+        || die "UPLOAD_TO must look like gs://bucket/folder, not $UPLOAD_TO"
+    UPLOAD_BUCKET="${BASH_REMATCH[1]}" UPLOAD_KEY_PREFIX="${BASH_REMATCH[2]}/files/md5/"
+    UPLOAD_URL="https://storage.googleapis.com/$UPLOAD_BUCKET/"
+    [[ "$UPLOAD_HOURS" =~ ^[1-9][0-9]*$ ]] || die "UPLOAD_HOURS must be a whole number of hours, not $UPLOAD_HOURS"
+}
+
+# A VM's properties as KEY=VALUE lines; an older openstack prints them as text.
+vm_properties() {
+    openstack server show "$1" -f json -c properties | jq -r '.properties as $p
+        | if ($p | type) == "object" then $p | to_entries[] | "\(.key)=\(.value)"
+          else ($p // "") | scan("([A-Za-z0-9_]+)=\u0027([^\u0027]*)\u0027") | "\(.[0])=\(.[1])" end'
+}
+
+# Copy a published release from the DVC remote to Google Cloud Storage from here,
+# for a VM whose own copy failed. Prints the TRONKO_UPLOAD line the VM would have.
+copy_from_here() {
+    local branch="$1" marker work repo="$HERE/../.." ref="refs/publish/copy/$1"
+    marker="${branch#publish/}" marker="${marker%-tronko-v*}"
+    command -v dvc > /dev/null || { echo "TRONKO_UPLOAD failed: no dvc here to copy it with"; return; }
+    work="$(mktemp -d)"
+    (
+        upload_destination && . "$HERE/upload_policy.sh" && . "$HERE/vm_upload.sh" \
+            && sign_upload_policy "$CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE" "$UPLOAD_BUCKET" "$UPLOAD_KEY_PREFIX" 6 \
+            && git -C "$repo" fetch --quiet origin "+refs/heads/$branch:$ref" \
+            && git -C "$repo" worktree add --quiet --detach "$work/release" "$ref" \
+            && (cd "$work/release" && dvc config --local cache.dir "$work/release/.dvc/cache" \
+                && dvc pull --quiet -r tronko "databases/$marker/tronko.dvc") \
+            || { echo "TRONKO_UPLOAD failed: could not pull $branch from the DVC remote here"; exit 1; }
+        upload_release "$work/release/.dvc/cache/files/md5" "$work/release/databases/$marker/tronko.dvc"
+    ) || true
+    git -C "$repo" worktree remove --force "$work/release" 2> /dev/null || true
+    git -C "$repo" update-ref -d "$ref" 2> /dev/null || true
+    rm -rf "$work"
 }
 
 # Push the release commit the VM printed as a bundle, and open (or find) its PR.
@@ -161,6 +211,10 @@ wait_for() {
             # A VM launched with --no-upload prints no TRONKO_UPLOAD line. So does one whose
             # boot script had no copy in it, which gcs_copy tells apart.
             upload="$(grep -o 'TRONKO_UPLOAD .*' <<< "$console" | tail -1 || true)"
+            if [[ "$upload" == "TRONKO_UPLOAD failed"* ]]; then
+                echo "the VM's copy to Google Cloud Storage ${upload#TRONKO_UPLOAD }; copying it from here"
+                upload="$(copy_from_here "${result#TRONKO_RELEASE ok }" | grep -o 'TRONKO_UPLOAD .*' | tail -1 || true)"
+            fi
             # The row is marked before the VM, which carries it, is deleted: if RefDB
             # cannot be reached, "wait" again finds the PR open and marks it.
             if [ "${primer:--}" != - ]; then
@@ -197,6 +251,84 @@ wait_for() {
     esac
 }
 
+# Start a failed build again on a new VM with the old one's disk (see the top).
+resume() {
+    local name="$1" gb="" json volume size flavor result line props=() resumable=0 copy=0
+    local primer="" version="" url="" stage=""
+    shift
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --volume) gb="$2"; shift 2 ;;
+            *) die "resume takes NAME and --volume GB, not $1" ;;
+        esac
+    done
+    [[ -z "$gb" || "$gb" =~ ^[1-9][0-9]*$ ]] || die "--volume must be a whole number of GB, not $gb"
+    json="$(openstack server show "$name" -f json -c status -c flavor -c volumes_attached)"
+    [ "$(jq -r .status <<< "$json")" = SHUTOFF ] || die "$name is not powered off; '$0 wait $name' waits for it"
+    result="$(openstack console log show "$name" | tr -d '\r' | grep -o 'TRONKO_RELEASE .*' | tail -1 || true)"
+    [[ "$result" != "TRONKO_RELEASE ok "* ]] || die "$name finished; '$0 wait $name' publishes it"
+    # The new VM carries the old one's properties: the RefDB row and whether to copy.
+    while IFS= read -r line; do
+        case "$line" in
+            resumable=1) resumable=1; continue ;;
+            gcs_copy=1) copy=1 ;;
+            refdb_primer=*) primer="${line#*=}" ;;
+            refdb_version=*) version="${line#*=}" ;;
+            refdb_url=*) url="${line#*=}" ;;
+            refdb_stage=*) stage="${line#*=}" ;;
+        esac
+        props+=(--property "$line")
+    done < <(vm_properties "$name")
+    [ "$resumable" = 1 ] \
+        || die "$name was launched before resume existed, so its disk has no settings to resume with; nothing was changed"
+    [ "$(jq '.volumes_attached | length' <<< "$json")" = 1 ] || die "$name does not have exactly one disk; nothing was changed"
+    volume="$(jq -r '.volumes_attached[0].id' <<< "$json")"
+    [ "$(jq -r '.volumes_attached[0].delete_on_termination' <<< "$json")" = false ] \
+        || die "deleting $name could delete its disk too; nothing was changed"
+    size="$(openstack volume show "$volume" -f value -c size)"
+    [ -z "$gb" ] || [ "$gb" -ge "$size" ] || die "a disk cannot shrink: $name's is $size GB; nothing was changed"
+    flavor="$(jq -r '.flavor | if type == "object" then .original_name // .name // .id else . end' <<< "$json")"
+
+    # Everything that can fail is done before the VM goes: its disk only has the settings
+    # that last, so the registry token and the upload policy come fresh.
+    REGISTRY_TOKEN="$(gcloud auth print-access-token)"
+    UPLOAD_URL="" UPLOAD_KEY_PREFIX="" UPLOAD_POLICY="" UPLOAD_CREDENTIAL="" UPLOAD_DATE="" UPLOAD_SIGNATURE=""
+    if [ "$copy" = 1 ]; then
+        upload_destination
+        . "$HERE/upload_policy.sh"
+        sign_upload_policy "$CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE" "$UPLOAD_BUCKET" "$UPLOAD_KEY_PREFIX" "$UPLOAD_HOURS" \
+            || die "could not sign the upload policy; nothing was changed"
+    fi
+    USER_DATA="$(mktemp)"
+    trap 'rm -f "$USER_DATA"' EXIT
+    {
+        echo '#!/bin/bash'
+        echo 'RESUME=1'
+        for key in REGISTRY_TOKEN UPLOAD_URL UPLOAD_KEY_PREFIX UPLOAD_POLICY UPLOAD_CREDENTIAL UPLOAD_DATE UPLOAD_SIGNATURE; do
+            printf '%s=%q\n' "$key" "${!key}"
+        done
+        cat "$HERE/vm_upload.sh" "$HERE/vm_run.sh"
+    } > "$USER_DATA"
+
+    echo "deleting $name and keeping its disk $volume"
+    openstack server delete --wait "$name"
+    if [ -n "$gb" ] && [ "$gb" -gt "$size" ]; then
+        echo "growing $volume from $size to $gb GB"
+        openstack volume set --size "$gb" "$volume"
+        until [ "$(openstack volume show "$volume" -f value -c status)" = available ]; do sleep 10; done
+    fi
+    local create=(openstack server create "$name" --flavor "$flavor" --volume "$volume" --network "$NETWORK"
+        --user-data "$USER_DATA" --property resumable=1 "${props[@]}" --wait)
+    [ -z "${KEY_NAME:-}" ] || create+=(--key-name "$KEY_NAME")
+    "${create[@]}" > /dev/null \
+        || die "could not create $name again; its disk $volume is kept: 'openstack volume delete $volume' removes it"
+    if [ -n "$primer" ]; then
+        (refdb_env "$url" "$stage" && refdb_step "$primer" "$version" tronko_running) \
+            || echo "warning: RefDB still says $primer $version failed; 'wait' marks it when the build ends" >&2
+    fi
+    wait_for "$name"
+}
+
 case "${1:-}" in -h | --help | "") usage ;; esac
 
 export CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="${GCP_KEY:-$HOME/.rcrux/gcs-key.json}"
@@ -207,6 +339,7 @@ case "$1" in
     list) openstack server list --name '^tronko-release-' -c Name -c Status; exit ;;
     logs) openstack console log show "${2:?NAME}"; exit ;;
     wait) wait_for "${2:?NAME}"; exit ;;
+    resume) shift; resume "${1:?NAME}" "${@:2}"; exit ;;
     delete) delete "${2:?NAME}"; exit ;;
 esac
 
@@ -233,7 +366,7 @@ while [ $# -gt 0 ]; do
             TRONKO_VERSION="$2"; ARGS+=("$1" "$2"); shift 2
             ;;
         # The VM cannot read a local file, always runs every step, and sets its own paths.
-        --config | --steps | --work | --tronko-checkout | --print-config | --rcrux-repo | --rcrux-pointer | --push)
+        --config | --steps | --work | --tronko-checkout | --print-config | --rcrux-repo | --rcrux-pointer | --push | --resume)
             die "$1 does not work here; settings go in --set KEY=VALUE"
             ;;
         -h | --help) usage ;;
@@ -243,13 +376,7 @@ done
 [ -n "$MARKER" ] || die "--marker is required"
 [ -n "$RCRUX_TAG" ] || die "--rcrux-tag is required"
 UPLOAD_URL="" UPLOAD_KEY_PREFIX="" UPLOAD_POLICY="" UPLOAD_CREDENTIAL="" UPLOAD_DATE="" UPLOAD_SIGNATURE=""
-if [ "$UPLOAD" = 1 ]; then
-    [[ "$UPLOAD_TO" =~ ^gs://([a-z0-9][a-z0-9._-]*)/([A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*)/?$ ]] \
-        || die "UPLOAD_TO must look like gs://bucket/folder, not $UPLOAD_TO"
-    UPLOAD_BUCKET="${BASH_REMATCH[1]}" UPLOAD_KEY_PREFIX="${BASH_REMATCH[2]}/files/md5/"
-    UPLOAD_URL="https://storage.googleapis.com/$UPLOAD_BUCKET/"
-    [[ "$UPLOAD_HOURS" =~ ^[1-9][0-9]*$ ]] || die "UPLOAD_HOURS must be a whole number of hours, not $UPLOAD_HOURS"
-fi
+[ "$UPLOAD" = 0 ] || upload_destination
 if [ "$REFDB" = 1 ]; then
     [ "$UPLOAD" = 1 ] || die "--no-upload goes with --no-refdb: a release with a row in RefDB becomes Done only once its files are on Google Cloud Storage"
     [[ -z "$PRIMER_ID" || "$PRIMER_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "--primer-id is not a primer id: $PRIMER_ID"
@@ -354,7 +481,7 @@ trap 'rm -f "$USER_DATA"' EXIT
 
 NAME="tronko-release-$(echo "$MARKER" | tr 'A-Z_' 'a-z-')-$(date +%m%d%H%M)"
 CREATE=(openstack server create "$NAME" --flavor "$FLAVOR" --image "$VM_IMAGE" --network "$NETWORK"
-    --boot-from-volume "$VOLUME" --user-data "$USER_DATA" --wait)
+    --boot-from-volume "$VOLUME" --user-data "$USER_DATA" --property resumable=1 --wait)
 [ -z "${KEY_NAME:-}" ] || CREATE+=(--key-name "$KEY_NAME")  # only to ssh in from inside Jetstream
 [ "$UPLOAD" = 0 ] || CREATE+=(--property gcs_copy=1)  # "wait" expects the copy's line on the console
 if [ "$DRY_RUN" = 1 ]; then

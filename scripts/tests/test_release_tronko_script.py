@@ -387,6 +387,24 @@ def test_steps_rebuild_after_an_edit_then_publish_separately(env):
     assert meta["tronko_sha"] == git(env["tronko"], "rev-parse", "HEAD")
 
 
+def test_resume_keeps_the_work_and_fetches_nothing_again(env):
+    first = run(env, "--steps", "fetch,build")
+    assert first.returncode == 0, first.stdout + first.stderr
+    work = env["tmp"] / "work"
+    # What a build that stopped part way leaves for build-tronko-db.sh to skip.
+    (work / "out" / ".cache").mkdir()
+    (work / "out" / ".cache" / "finished").write_text("step 1\n")
+    log = (work / "build.log").read_text()
+
+    resumed = run(env, "--steps", "fetch,build,publish", "--resume")
+
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert "resumed, the inputs are in" in resumed.stdout
+    assert (work / "out" / ".cache" / "finished").exists()
+    assert (work / "build.log").read_text().startswith(log + "=== resumed ")
+    assert published(env)["rcrux_tag"] == RCRUX_TAG
+
+
 def test_publish_alone_needs_a_finished_build(env):
     result = run(env, "--steps", "publish")
     assert result.returncode != 0 and "no finished build" in result.stderr
@@ -468,6 +486,25 @@ def test_the_real_build_makes_a_database_from_a_small_input(tmp_path, monkeypatc
     assert build["tronko_build_args"] == "--one-thread-below 0"
     assert build["rcrux_tag"] == "EXAMPLE_v1.0.0"
     assert build["rcrux_commit"] == "c" * 40
+
+    # Resumed, the build skips the clustering, the cluster trees and tronko-build it
+    # finished, and makes the same database again.
+    made = {name: (out / name).read_bytes() for name in ("EXAMPLE.fasta", "EXAMPLE_taxonomy.txt", "reference_tree.trkb")}
+    step4 = build["tronko_build_time_seconds"]
+    again = subprocess.run(
+        ["bash", str(tronko / "scripts" / "release_tronko.sh"), "--marker", "EXAMPLE",
+         "--work", str(work), "--steps", "build", "--threads", "2", "--resume",
+         "--set", "TREE_TOOL=fasttree", "--set", "TRONKO_BUILD_ARGS=--one-thread-below 0",
+         "--set", "ASSIGNMENT_CHECK_READS_PER_QUERY=0"],
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
+    resumed_log = (work / "build.log").read_text().split("=== resumed ", 1)[1]
+    assert "CACHED: Step 1 already complete" in resumed_log
+    assert "CACHED: Step 4 already complete" in resumed_log
+    assert "Running: tronko-build" not in resumed_log
+    assert {name: (out / name).read_bytes() for name in made} == made
+    assert json.loads((work / "params.json").read_text())["build"]["tronko_build_time_seconds"] == step4
     assert (build["rcrux_tier"], build["rcrux_tier_md5"]) == ("curated", "d" * 32 + ".dir")
 
 

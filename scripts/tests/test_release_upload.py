@@ -538,7 +538,7 @@ def test_dry_run_names_the_destination_and_not_the_signature(tmp_path, key_file)
 
     assert result.returncode == 0, result.stderr
     assert f"would copy the release to https://storage.googleapis.com/edna-explorer-ref-dbs/{PREFIX}" in result.stdout
-    assert "(policy good for 48 h)" in result.stdout
+    assert "(policy good for 168 h)" in result.stdout
     assert not user_data.exists()
     assert not [word for word in result.stdout.split() if len(word) >= 512]
 
