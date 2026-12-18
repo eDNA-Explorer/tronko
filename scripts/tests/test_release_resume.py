@@ -28,8 +28,10 @@ OPENSTACK = r"""case "$*" in
     "volume show "*"-c status"*) echo available ;;
     *"-f value -c status"*) echo SHUTOFF ;;
     "volume set "*) echo "$*" >> "$STATE/grown" ;;
+    "limits show "*) printf 'max_total_volume_gigabytes 30000\ntotal_gigabytes_used %s\n' "${USED_GB:-0}" ;;
     "server delete "*) echo "$*" >> "$STATE/deleted" ;;
     "server create "*)
+        [ -z "${CREATE_FAILS:-}" ] || exit 1
         echo "$*" > "$STATE/created"
         properties='{}'
         while [ $# -gt 0 ]; do
@@ -67,13 +69,13 @@ def vm(
     return folder
 
 
-def resume(tmp_path, key_file, folder: Path, *options: str, stubs: dict | None = None):
+def resume(tmp_path, key_file, folder: Path, *options: str, env: dict | None = None):
     return launch(
         tmp_path,
         key_file,
         command=["resume", VM, *options],
-        stubs={"openstack": OPENSTACK, "git": GIT, "gh": GH, **(stubs or {})},
-        env={"STATE": str(folder), "REFDB_API_KEY": KEY},
+        stubs={"openstack": OPENSTACK, "git": GIT, "gh": GH},
+        env={"STATE": str(folder), "REFDB_API_KEY": KEY, **(env or {})},
     )
 
 
@@ -224,3 +226,34 @@ def test_wait_says_when_its_own_copy_fails_too(tmp_path, key_file, refdb):
     assert result.returncode == 1
     assert "its copy to Google Cloud Storage failed at " in result.stderr  # the object it stopped at
     assert refdb.step("CO1_Old_Name") == "failed_upload"
+
+
+def test_launch_of_an_image_without_resume_says_so(tmp_path, key_file):
+    old = tmp_path / "release_tronko.sh"
+    old.write_text("# from before --resume\n")
+
+    result, _ = launch(tmp_path, key_file, env={"IMAGE_RELEASE": str(old)})
+
+    assert "'resume' cannot start it again" in result.stdout
+    assert "resumable" not in Path(f"{tmp_path / 'user_data'}.create").read_text()
+
+
+def test_resume_refuses_to_grow_past_the_volume_quota(tmp_path, key_file):
+    folder = vm(tmp_path, {"resumable": "1"})
+
+    result, _ = resume(tmp_path, key_file, folder, "--volume", "600", env={"USED_GB": "29800"})
+
+    assert result.returncode == 1
+    assert "needs more volume quota than the 200 GB left" in result.stderr
+    assert not (folder / "deleted").exists()
+
+
+def test_a_vm_that_cannot_be_made_again_leaves_the_disk_and_the_way_to_boot_it(tmp_path, key_file):
+    folder = vm(tmp_path, {"resumable": "1"})
+
+    result, _ = resume(tmp_path, key_file, folder, env={"CREATE_FAILS": "1"})
+
+    assert result.returncode == 1
+    assert "its disk disk-1 kept, with the work on it" in result.stderr
+    assert "openstack server create " + VM in result.stderr and "--volume disk-1" in result.stderr
+    assert "volume delete" not in result.stderr

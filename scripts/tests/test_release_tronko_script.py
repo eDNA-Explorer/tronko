@@ -568,3 +568,64 @@ def test_build_script_checks_its_taxonomy_and_taxdump_first(tmp_path, taxonomy, 
         capture_output=True, text=True, check=False,
     )  # fmt: skip
     assert result.returncode == 1 and message in result.stderr
+
+
+# Stand-ins for the build's tools (bash 3.2 too, a Mac's /bin/bash), enough for build-tronko-db.sh to run end to end:
+# tronko-build and tronko-convert note each call, so a test sees what ran again.
+STUB_TOOLS = {
+    "ancestralclust": "exit 0",
+    "famsa": 'a=("$@"); n=${#a[@]}; cp "${a[$((n - 2))]}" "${a[$((n - 1))]}"',
+    "FastTree": """a=("$@"); grep '^>' "${a[$((${#a[@]} - 1))]}" | sed 's/^>//; s/ .*//; s/$/:0.1/' | paste -sd, - | sed 's/.*/(&);/'""",
+    "nw_reroot": 'cat "$1"',
+    "fasta2phyml.pl": "exit 0",
+    "bwa": 'a=("$@"); f="${a[$((${#a[@]} - 1))]}"; for e in amb ann bwt pac sa; do echo i > "$f.$e"; done',
+    "bwa-mem3": 'for e in 0123 amb ann pac bwt.2bit.64; do echo i > "$2.$e"; done',
+    "tronko-build": """echo "tronko-build $*" >> "$STUB_CALLS"
+while [ $# -gt 0 ]; do case "$1" in -d) d="$2"; shift 2;; -e) e="$2"; shift 2;; *) shift;; esac; done
+cp "$e/0.fasta" "$d/partition0.fasta"; cp "$e/0_taxonomy.txt" "$d/partition0_taxonomy.txt"
+echo 0 > "$d/final_partitions.txt"; echo "$d/RAxML_bestTree.partition0.reroot" > "$d/tree_list.txt"
+echo "the reference tree" > "$d/reference_tree.txt\"""",
+    "tronko-convert": 'echo "tronko-convert $*" >> "$STUB_CALLS"; cp "$2" "$4"',
+    # GNU date's -Is, which the build records, on a Mac too.
+    "date": '[ "${1:-}" = -Is ] && exec /bin/date +%Y-%m-%dT%H:%M:%S%z; exec /bin/date "$@"',
+}
+
+
+def build_twice(tmp_path: Path, second: list[str] | None = None) -> tuple[list[str], list[str], Path]:
+    """Run build-tronko-db.sh into one folder, then again; return each run's tool calls."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in STUB_TOOLS.items():
+        (bin_dir / name).write_text(f"#!/bin/bash\n{body}\n")
+        (bin_dir / name).chmod(0o755)
+    ids = [f"acc{i}" for i in range(5)]
+    (tmp_path / "in.fasta").write_text("".join(f">{i}\nACGTACGTAC{'G' * n}\n" for n, i in enumerate(ids)))
+    (tmp_path / "tax.txt").write_text("".join(f"{i}\tk;p;c;o;f;g;s{n}\n" for n, i in enumerate(ids)))
+    calls = tmp_path / "calls"
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "STUB_CALLS": str(calls)}
+    command = ["bash", str(REPO / "build-tronko-db.sh"), "-f", "in.fasta", "-t", "tax.txt", "-o", "out",
+               "-p", "M", "-T", "2", "--tree-tool", "fasttree"]  # fmt: skip
+    runs = []
+    for extra in ([], second or []):
+        result = subprocess.run([*command, *extra], cwd=tmp_path, env=env, capture_output=True, text=True)
+        assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+        runs.append(calls.read_text().splitlines() if calls.exists() else [])
+        calls.unlink(missing_ok=True)
+    return runs[0], runs[1], tmp_path / "out"
+
+
+def test_a_rerun_skips_the_tronko_build_it_finished(tmp_path):
+    first, second, out = build_twice(tmp_path)
+
+    assert sum(call.startswith("tronko-build") for call in first) == 1
+    assert not any(call.startswith("tronko-build") for call in second)
+    assert any(call.startswith("tronko-convert") for call in second)  # step 5 again, on the unpacked tree
+    assert (out / "reference_tree.txt.gz").exists() and (out / "M.fasta").read_text().count(">") == 5
+    metadata = json.loads((out / "build_metadata.json").read_text())
+    assert "--corrected-sp" in metadata["tronko_build_flags"]
+
+
+def test_a_rerun_with_other_settings_builds_the_tree_again(tmp_path):
+    _, second, _ = build_twice(tmp_path, ["-s", "0.2"])
+
+    assert sum(call.startswith("tronko-build") for call in second) == 1

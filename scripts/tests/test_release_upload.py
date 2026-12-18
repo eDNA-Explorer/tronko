@@ -286,12 +286,13 @@ STUBS = {
     "gh": r"""case "$*" in
     *"/tronko/contents/VERSION"*) echo 2.0 ;;
     *"/tronko/contents/scripts/rcrux_number.py"*) cat "${IMAGE_NUMBERS:-%(numbers)s}" ;;
+    *"/tronko/contents/scripts/release_tronko.sh"*) cat "${IMAGE_RELEASE:-%(release)s}" ;;
     *"/tronko/git/matching-refs/"*) ;;
     *"/tronko/contents/databases/"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
     *"/commits/"*) echo 0123456789abcdef0123456789abcdef01234567 ;;
     *) echo "outs: []" ;;
 esac"""
-    % {"m": MARKER, "numbers": REPO / "scripts" / "rcrux_number.py"},
+    % {"m": MARKER, "numbers": REPO / "scripts" / "rcrux_number.py", "release": REPO / "scripts" / "release_tronko.sh"},
     "openstack": r"""case "$*" in
     "server create "*)
         echo "$*" > "$CAPTURED.create"

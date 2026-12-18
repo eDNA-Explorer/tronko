@@ -149,12 +149,14 @@ copy_from_here() {
     work="$(mktemp -d)"
     (
         upload_destination && . "$HERE/upload_policy.sh" && . "$HERE/vm_upload.sh" \
-            && sign_upload_policy "$CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE" "$UPLOAD_BUCKET" "$UPLOAD_KEY_PREFIX" 6 \
             && git -C "$repo" fetch --quiet origin "+refs/heads/$branch:$ref" \
             && git -C "$repo" worktree add --quiet --detach "$work/release" "$ref" \
             && (cd "$work/release" && dvc config --local cache.dir "$work/release/.dvc/cache" \
                 && dvc pull --quiet -r tronko "databases/$marker/tronko.dvc") \
             || { echo "TRONKO_UPLOAD failed: could not pull $branch from the DVC remote here"; exit 1; }
+        # Signed once it is all here, so a slow pull does not eat into its hours.
+        sign_upload_policy "$CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE" "$UPLOAD_BUCKET" "$UPLOAD_KEY_PREFIX" 6 \
+            || { echo "TRONKO_UPLOAD failed: could not sign an upload policy here"; exit 1; }
         upload_release "$work/release/.dvc/cache/files/md5" "$work/release/databases/$marker/tronko.dvc"
     ) || true
     git -C "$repo" worktree remove --force "$work/release" 2> /dev/null || true
@@ -264,7 +266,8 @@ resume() {
     done
     [[ -z "$gb" || "$gb" =~ ^[1-9][0-9]*$ ]] || die "--volume must be a whole number of GB, not $gb"
     json="$(openstack server show "$name" -f json -c status -c flavor -c volumes_attached)"
-    [ "$(jq -r .status <<< "$json")" = SHUTOFF ] || die "$name is not powered off; '$0 wait $name' waits for it"
+    [ "$(jq -r .status <<< "$json")" = SHUTOFF ] \
+        || die "$name is not powered off: '$0 wait $name' waits for it, or 'openstack server stop $name' stops one that hangs"
     result="$(openstack console log show "$name" | tr -d '\r' | grep -o 'TRONKO_RELEASE .*' | tail -1 || true)"
     [[ "$result" != "TRONKO_RELEASE ok "* ]] || die "$name finished; '$0 wait $name' publishes it"
     # The new VM carries the old one's properties: the RefDB row and whether to copy.
@@ -287,6 +290,12 @@ resume() {
         || die "deleting $name could delete its disk too; nothing was changed"
     size="$(openstack volume show "$volume" -f value -c size)"
     [ -z "$gb" ] || [ "$gb" -ge "$size" ] || die "a disk cannot shrink: $name's is $size GB; nothing was changed"
+    if [ -n "$gb" ] && [ "$gb" -gt "$size" ]; then
+        local room
+        room="$(openstack limits show --absolute -f value \
+            | awk '$1 == "max_total_volume_gigabytes" {m = $2} $1 == "total_gigabytes_used" {u = $2} END {print m - u}')"
+        [ "$room" -ge $((gb - size)) ] || die "growing the disk by $((gb - size)) GB needs more volume quota than the $room GB left; nothing was changed"
+    fi
     flavor="$(jq -r '.flavor | if type == "object" then .original_name // .name // .id else . end' <<< "$json")"
 
     # Everything that can fail is done before the VM goes: its disk only has the settings
@@ -299,8 +308,8 @@ resume() {
         sign_upload_policy "$CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE" "$UPLOAD_BUCKET" "$UPLOAD_KEY_PREFIX" "$UPLOAD_HOURS" \
             || die "could not sign the upload policy; nothing was changed"
     fi
+    # Kept if the new VM cannot be made: the command below boots the disk with it.
     USER_DATA="$(mktemp)"
-    trap 'rm -f "$USER_DATA"' EXIT
     {
         echo '#!/bin/bash'
         echo 'RESUME=1'
@@ -310,18 +319,29 @@ resume() {
         cat "$HERE/vm_upload.sh" "$HERE/vm_run.sh"
     } > "$USER_DATA"
 
+    local create=(openstack server create "$name" --flavor "$flavor" --volume "$volume" --network "$NETWORK"
+        --user-data "$USER_DATA" --property resumable=1 ${props[@]+"${props[@]}"} --wait)
+    [ -z "${KEY_NAME:-}" ] || create+=(--key-name "$KEY_NAME")
+    # From here on the old VM is gone; a step that fails leaves the disk, and says how to boot it.
+    stranded() {
+        die "$1; $name is deleted and its disk $volume kept, with the work on it. When the cause is fixed," \
+            "this boots it and goes on with the build (then '$0 wait $name'): $(printf '%q ' "${create[@]}")"
+    }
     echo "deleting $name and keeping its disk $volume"
     openstack server delete --wait "$name"
     if [ -n "$gb" ] && [ "$gb" -gt "$size" ]; then
         echo "growing $volume from $size to $gb GB"
-        openstack volume set --size "$gb" "$volume"
-        until [ "$(openstack volume show "$volume" -f value -c status)" = available ]; do sleep 10; done
+        openstack volume set --size "$gb" "$volume" || stranded "could not grow $volume"
+        local status
+        while status="$(openstack volume show "$volume" -f value -c status)" && [ "$status" = extending ]; do sleep 10; done
+        [ "$status" = available ] || stranded "$volume is $status after growing"
     fi
-    local create=(openstack server create "$name" --flavor "$flavor" --volume "$volume" --network "$NETWORK"
-        --user-data "$USER_DATA" --property resumable=1 "${props[@]}" --wait)
-    [ -z "${KEY_NAME:-}" ] || create+=(--key-name "$KEY_NAME")
-    "${create[@]}" > /dev/null \
-        || die "could not create $name again; its disk $volume is kept: 'openstack volume delete $volume' removes it"
+    if ! "${create[@]}" > /dev/null; then
+        # A VM that failed to start can still hold the disk; deleting it keeps the disk.
+        openstack server delete --wait "$name" > /dev/null 2>&1 || true
+        stranded "could not create $name again"
+    fi
+    rm -f "$USER_DATA"
     if [ -n "$primer" ]; then
         (refdb_env "$url" "$stage" && refdb_step "$primer" "$version" tronko_running) \
             || echo "warning: RefDB still says $primer $version failed; 'wait' marks it when the build ends" >&2
@@ -429,6 +449,12 @@ tronko_file() { local out; out="$(gh api "repos/eDNA-Explorer/tronko/contents/$1
 CODE="$(tronko_file VERSION "$SHA")"
 [[ "$CODE" =~ ^[0-9]+\.[0-9]+$ ]] || die "tronko $REF has no VERSION like 1.2 to name the release for"
 # An image from before RCRUX_NUMBERS would have publish ask for --rcrux-tags and stop there.
+# A VM can be resumed only if its image's release_tronko.sh knows --resume.
+RESUMABLE=(--property resumable=1)
+case "$(tronko_file scripts/release_tronko.sh "$SHA")" in
+    *"--resume)"*) ;;
+    *) RESUMABLE=(); echo "the tronko of $REF has no --resume: if this build stops, 'resume' cannot start it again" ;;
+esac
 NUMBERS="$(tronko_file scripts/rcrux_number.py "$SHA")"
 grep -q RCRUX_NUMBERS <<< "$NUMBERS" \
     || die "the tronko of $REF is from before releases were numbered by RCRUX_NUMBERS (scripts/rcrux_number.py); launch a later --ref"
@@ -481,7 +507,7 @@ trap 'rm -f "$USER_DATA"' EXIT
 
 NAME="tronko-release-$(echo "$MARKER" | tr 'A-Z_' 'a-z-')-$(date +%m%d%H%M)"
 CREATE=(openstack server create "$NAME" --flavor "$FLAVOR" --image "$VM_IMAGE" --network "$NETWORK"
-    --boot-from-volume "$VOLUME" --user-data "$USER_DATA" --property resumable=1 --wait)
+    --boot-from-volume "$VOLUME" --user-data "$USER_DATA" ${RESUMABLE[@]+"${RESUMABLE[@]}"} --wait)
 [ -z "${KEY_NAME:-}" ] || CREATE+=(--key-name "$KEY_NAME")  # only to ssh in from inside Jetstream
 [ "$UPLOAD" = 0 ] || CREATE+=(--property gcs_copy=1)  # "wait" expects the copy's line on the console
 if [ "$DRY_RUN" = 1 ]; then

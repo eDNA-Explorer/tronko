@@ -725,45 +725,42 @@ echo ""
 echo "=== Step 4/5: tronko-build ==="
 STEP4_START=$(date +%s)
 
-# A finished tronko-build leaves .step4_done, its start and end, in the output
-# directory (not the cache, which other builds may share): a rerun into the same
-# directory, such as a resumed release, skips it.
+TRONKO_FLAGS="--tree-tool $TREE_TOOL"
+if [[ "$EXPORT_SUBTREES" -eq 1 ]]; then
+    TRONKO_FLAGS="$TRONKO_FLAGS -E"
+fi
+# Always name the SP formula: tronko-build's own default is --legacy-sp.
+if [[ "$LEGACY_SP" -eq 1 ]]; then
+    TRONKO_FLAGS="$TRONKO_FLAGS --legacy-sp"
+else
+    TRONKO_FLAGS="$TRONKO_FLAGS --corrected-sp"
+fi
+if [[ "${TREE_SEED:-0}" != "0" ]]; then
+    TRONKO_FLAGS="$TRONKO_FLAGS --tree-seed $TREE_SEED"
+fi
+# tronko-build forks 3 partition pipelines per worker; with -J workers
+# partitioning clusters at once, each pipeline gets threads/3/J.
+TRONKO_THREADS=${TB_THREADS:-$(( THREADS / 3 / TB_JOBS ))}
+if [[ "$TRONKO_THREADS" -lt 1 ]]; then TRONKO_THREADS=1; fi
+TRONKO_BUILD=(tronko-build -y -e "$MERGED_DIR" -n "$NUM_FINAL_CLUSTERS" -d "$OUTPUT_DIR"
+    "${PARTITION_FLAGS[@]}" $TRONKO_FLAGS "${TB_ARGV[@]}" -J "$TB_JOBS" -c "$TRONKO_THREADS")
+
+# A finished tronko-build leaves .step4_done in the output directory (not the
+# cache, which other builds may share): its start, end and command. A rerun into
+# the same directory with the same command, such as a resumed release, skips it.
 STEP4_DONE="$OUTPUT_DIR/.step4_done"
-if [[ -s "$STEP4_DONE" ]]; then
+if [[ -s "$STEP4_DONE" && "$(sed -n 2p "$STEP4_DONE")" == "${TRONKO_BUILD[*]}" ]]; then
     read -r STEP4_START STEP4_END < "$STEP4_DONE"
     echo "  CACHED: Step 4 already complete. Skipping."
     # Step 5 gzips reference_tree.txt last; a rerun after that unpacks it for tronko-convert.
-    [[ -f "$OUTPUT_DIR/reference_tree.txt" ]] || gunzip -f "$OUTPUT_DIR/reference_tree.txt.gz"
+    if [[ ! -f "$OUTPUT_DIR/reference_tree.txt" ]]; then
+        gunzip -c "$OUTPUT_DIR/reference_tree.txt.gz" > "$OUTPUT_DIR/reference_tree.txt.part"
+        mv "$OUTPUT_DIR/reference_tree.txt.part" "$OUTPUT_DIR/reference_tree.txt"
+    fi
 else
-    TRONKO_FLAGS="--tree-tool $TREE_TOOL"
-    if [[ "$EXPORT_SUBTREES" -eq 1 ]]; then
-        TRONKO_FLAGS="$TRONKO_FLAGS -E"
-    fi
-    # Always name the SP formula: tronko-build's own default is --legacy-sp.
-    if [[ "$LEGACY_SP" -eq 1 ]]; then
-        TRONKO_FLAGS="$TRONKO_FLAGS --legacy-sp"
-    else
-        TRONKO_FLAGS="$TRONKO_FLAGS --corrected-sp"
-    fi
-    if [[ "${TREE_SEED:-0}" != "0" ]]; then
-        TRONKO_FLAGS="$TRONKO_FLAGS --tree-seed $TREE_SEED"
-    fi
-
-    if [[ "$NUM_FINAL_CLUSTERS" -ge 1 ]]; then
-        # tronko-build forks 3 partition pipelines per worker; with -J workers
-        # partitioning clusters at once, each pipeline gets threads/3/J.
-        TRONKO_THREADS=${TB_THREADS:-$(( THREADS / 3 / TB_JOBS ))}
-        if [[ "$TRONKO_THREADS" -lt 1 ]]; then TRONKO_THREADS=1; fi
-        echo "[$(date '+%Y-%m-%d %H:%M:%S')] Running: tronko-build -y -e $MERGED_DIR -n $NUM_FINAL_CLUSTERS -d $OUTPUT_DIR ${PARTITION_FLAGS[*]} $TRONKO_FLAGS ${TB_ARGV[*]} -J $TB_JOBS -c $TRONKO_THREADS"
-        time tronko-build -y \
-            -e "$MERGED_DIR" \
-            -n "$NUM_FINAL_CLUSTERS" \
-            -d "$OUTPUT_DIR" \
-            "${PARTITION_FLAGS[@]}" \
-            $TRONKO_FLAGS "${TB_ARGV[@]}" \
-            -J "$TB_JOBS" \
-            -c "$TRONKO_THREADS"
-    fi
+    rm -f "$STEP4_DONE"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] Running: ${TRONKO_BUILD[*]}"
+    time "${TRONKO_BUILD[@]}"
 
     # Check for output
     if [[ ! -f "$OUTPUT_DIR/reference_tree.txt" ]]; then
@@ -772,7 +769,10 @@ else
     fi
 
     STEP4_END=$(date +%s)
-    echo "$STEP4_START $STEP4_END" > "$STEP4_DONE"
+    # On disk before the marker says so: a VM that is powered off hard keeps neither or both.
+    sync
+    printf '%s %s\n%s\n' "$STEP4_START" "$STEP4_END" "${TRONKO_BUILD[*]}" > "$STEP4_DONE"
+    sync
 fi
 echo "Step 4 complete in $((STEP4_END - STEP4_START))s"
 

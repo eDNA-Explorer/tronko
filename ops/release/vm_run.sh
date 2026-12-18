@@ -28,7 +28,7 @@ disk_used() { df -BG --output=used / | tail -1 | tr -dc 0-9; }
 disk_size() { df -BG --output=size / | tail -1 | tr -dc 0-9; }
 echo 0 > /run/mem_peak
 echo 0 > /run/disk_peak
-trap 'rc=$?; echo "TRONKO_MEM peak $(cat /run/mem_peak) GiB, disk peak $(cat /run/disk_peak) of $(disk_size) GiB"; [ "$rc" = 0 ] || echo "TRONKO_RELEASE failed"; poweroff' EXIT
+trap 'rc=$?; rm -f /work/.headroom; echo "TRONKO_MEM peak $(cat /run/mem_peak) GiB, disk peak $(cat /run/disk_peak) of $(disk_size) GiB"; [ "$rc" = 0 ] || echo "TRONKO_RELEASE failed"; poweroff' EXIT
 echo "TRONKO_RELEASE start${RESUME:+ (resumed)}"
 
 # The settings of the first run, for a resumed one; not the registry token or the
@@ -41,6 +41,10 @@ else
     (umask 077 && declare -p IMAGE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY GIT_NAME GIT_EMAIL RCRUX_COMMIT \
         RCRUX_CURATED_DVC RCRUX_DATA_DVC RCRUX_DVC_CONFIG FORWARD_PRIMER REVERSE_PRIMER MARKER ARGS > /work/settings.sh)
 fi
+
+# 2 GB the build cannot fill, given back when it ends: a disk that fills still has room
+# for the next boot's cloud-init, which "launch.sh resume" needs to start the build again.
+fallocate -l 2G /work/.headroom 2> /dev/null || true
 
 # Memory in use (MemTotal - MemAvailable, GiB) and disk in use (GiB, of the boot
 # disk, which holds /work), sampled every 10 s: a TRONKO_MEM line every 10 minutes and the
