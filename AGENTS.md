@@ -28,6 +28,14 @@ Don't run tronko-build with `-d tronko-build/example_datasets/single_tree`, beca
 
 - Multi-cluster builds find their inputs by file name: `[N]_MSA.fasta`, `[N]_taxonomy.txt`, `RAxML_bestTree.[N].reroot`.
 - Taxonomy files are `FASTA_header<TAB>domain;phylum;class;order;family;genus;species`.
-- Partition mode (`-y`) runs `famsa`, `nw_reroot` and `raxmlHPC-PTHREADS` (or FastTree with `-a`) from PATH; put `bin/` first, as CI does.
+- Partition mode (`-y`) runs `famsa`, `nw_reroot` and the tree tool (`--tree-tool raxml|fasttree|veryfasttree`, default `raxml`) from PATH; put `bin/` first, as CI does.
 - `tronko-assign/WFA2/` is a vendored third-party library; change it only to update it.
-- `ops/release/launch.sh` builds and publishes a reference database on a Jetstream2 VM (see README).
+
+## Release builds
+
+Production models are built from an rcrux release by `ops/release/launch.sh` on a Jetstream2 VM, which runs `scripts/release_tronko.sh` with the settings in `scripts/tronko_build.conf` and per-marker overrides in `scripts/tronko_build.d/`. The edna-skills `build-reference` skill has the procedure.
+
+- The release recipe uses VeryFastTree and ancestralclust above `CLUSTER_CUTOFF`, not tronko-build's own defaults, so test a build change with `release_tronko.sh`, not only `tronko-build`.
+- `VERSION` names every release (`<marker>_tronko_vX.Y.Z`, with `X.Y` from `VERSION`), and one code version on one rcrux release with the same settings is one release. A change to build output or to the recipe needs a new `VERSION`, or the launcher refuses to rebuild.
+- `launch.sh` refuses a checkout whose `scripts/` or `ops/release/` differ from `main`, because the VM runs those files from the checkout, so changes there only reach releases after they merge.
+- A real launch writes a row to production RefDB before the VM exists and copies the model to Google Cloud Storage after the build; use `--dry-run` when trying something.
