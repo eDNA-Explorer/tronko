@@ -235,7 +235,7 @@ if [[ "$TAXONOMY_COLUMNS" == 3 ]]; then
 fi
 
 # No cleanup trap — cache persists for resume on failure
-# To force a clean rebuild, delete $OUTPUT_DIR/.cache/
+# To force a clean rebuild, delete $OUTPUT_DIR/.cache/ and $OUTPUT_DIR/.step4_done
 
 NUM_SEQS=$(grep -c '^>' "$INPUT_FASTA")
 echo "================================================================"

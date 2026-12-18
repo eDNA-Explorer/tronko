@@ -251,7 +251,7 @@ def test_resume_refuses_to_grow_past_the_volume_quota(tmp_path, key_file):
 def test_a_vm_that_cannot_be_made_again_leaves_the_disk_and_the_way_to_boot_it(tmp_path, key_file):
     folder = vm(tmp_path, {"resumable": "1"})
 
-    result, _ = resume(tmp_path, key_file, folder, env={"CREATE_FAILS": "1"})
+    result, _ = resume(tmp_path, key_file, folder, env={"CREATE_FAILS": "1", "TMPDIR": str(tmp_path)})
 
     assert result.returncode == 1
     assert "its disk disk-1 kept, with the work on it" in result.stderr

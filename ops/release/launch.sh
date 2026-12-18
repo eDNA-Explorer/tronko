@@ -293,7 +293,7 @@ resume() {
     if [ -n "$gb" ] && [ "$gb" -gt "$size" ]; then
         local room
         room="$(openstack limits show --absolute -f value \
-            | awk '$1 == "max_total_volume_gigabytes" {m = $2} $1 == "total_gigabytes_used" {u = $2} END {print m - u}')"
+            | awk '$1 == "max_total_volume_gigabytes" {m = $2} $1 == "total_gigabytes_used" {u = $2} END {print (m < 0 ? 1e9 : m - u)}')"
         [ "$room" -ge $((gb - size)) ] || die "growing the disk by $((gb - size)) GB needs more volume quota than the $room GB left; nothing was changed"
     fi
     flavor="$(jq -r '.flavor | if type == "object" then .original_name // .name // .id else . end' <<< "$json")"
@@ -324,16 +324,25 @@ resume() {
     [ -z "${KEY_NAME:-}" ] || create+=(--key-name "$KEY_NAME")
     # From here on the old VM is gone; a step that fails leaves the disk, and says how to boot it.
     stranded() {
+        STRANDED=1  # the user data stays, for the command below
+        local grow=""
+        [ -z "$gb" ] || [ "$gb" -le "$size" ] || grow="openstack volume set --size $gb $volume (if it is still $size GB), then "
         die "$1; $name is deleted and its disk $volume kept, with the work on it. When the cause is fixed," \
-            "this boots it and goes on with the build (then '$0 wait $name'): $(printf '%q ' "${create[@]}")"
+            "${grow}this boots it and goes on with the build, then '$0 wait $name': $(printf '%q ' "${create[@]}")." \
+            "Its registry token lasts about an hour: later the build stops at docker login, and '$0 resume $name' starts it with a new one."
     }
+    trap '[ -z "${STRANDED:-}" ] || exit; rm -f "$USER_DATA"' EXIT
     echo "deleting $name and keeping its disk $volume"
     openstack server delete --wait "$name"
     if [ -n "$gb" ] && [ "$gb" -gt "$size" ]; then
         echo "growing $volume from $size to $gb GB"
         openstack volume set --size "$gb" "$volume" || stranded "could not grow $volume"
         local status
-        while status="$(openstack volume show "$volume" -f value -c status)" && [ "$status" = extending ]; do sleep 10; done
+        local tries=0
+        # A failed look is tried again a few times; only a real status other than extending stops it.
+        while status="$(openstack volume show "$volume" -f value -c status)" || { ((++tries < 6)) && status=extending; }; [ "$status" = extending ]; do
+            sleep 10
+        done
         [ "$status" = available ] || stranded "$volume is $status after growing"
     fi
     if ! "${create[@]}" > /dev/null; then
