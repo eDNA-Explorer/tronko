@@ -72,20 +72,21 @@ RUN [ -n "$TRONKO_REF" ] || { echo "pass --build-arg TRONKO_REF=<commit or tag>"
     && uv sync --quiet --frozen --no-dev --project scripts \
     && git config --system --add safe.directory '*'
 
-# Only the three libraries' folders at DATA_PIPELINES_REF, installed together
-# (community-lib names the other two as dependencies) and without their uv
+# Only the four libraries' folders at DATA_PIPELINES_REF, installed together
+# (community-lib names the other three as dependencies) and without their uv
 # workspace sources. The host key is GitHub's published one (api.github.com/meta).
 RUN --mount=type=ssh mkdir -p /root/.ssh \
     && echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > /root/.ssh/known_hosts \
     && git init --quiet /tmp/dp && cd /tmp/dp \
     && git remote add origin git@github.com:eDNA-Explorer/edna-explorer-data-pipelines.git \
-    && git sparse-checkout set libraries/synthetic-fastq-toolkit/src \
+    && git sparse-checkout set libraries/logging-lib/src libraries/synthetic-fastq-toolkit/src \
         libraries/taxonomy-classifier-harness/src libraries/community-lib/src \
     && git fetch --quiet --depth 1 --filter=blob:none origin "$DATA_PIPELINES_REF" \
     && git checkout --quiet FETCH_HEAD \
     && git rev-parse HEAD > /opt/data-pipelines-commit \
     && uv pip install --quiet --no-sources --python /opt/tronko/scripts/.venv/bin/python \
-        libraries/synthetic-fastq-toolkit/src libraries/taxonomy-classifier-harness/src libraries/community-lib/src \
+        libraries/logging-lib/src libraries/synthetic-fastq-toolkit/src \
+        libraries/taxonomy-classifier-harness/src libraries/community-lib/src \
     && cd / && rm -rf /tmp/dp /root/.ssh
 
 ENV PATH=/opt/tronko/scripts/.venv/bin:/opt/tronko/tronko-build:/opt/tronko/tronko-convert:/opt/tronko/ancestralclust:/opt/tronko/tronko-assign:$PATH \
