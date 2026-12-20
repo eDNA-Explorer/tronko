@@ -17,7 +17,8 @@ RefDB's others are: of the marker 18S_1389F_1510R, "18S" is its marker and
 "1389F" and "1510R" its primers' names; the whole name is its id and rcruxMarker.
 
 step sets the version's step: "tronko_published" once the release is published
-and copied, "failed_tronko" or "failed_upload" otherwise. It never sets "Done":
+and copied, "failed_tronko" or "failed_upload" otherwise, and "tronko_running"
+again when a failed build is resumed. It never sets "Done":
 the copy lands in a drop-off bucket, and the launcher cannot see the reference
 bucket QC reads. The primer-ready sensor in edna-explorer-data-pipelines sets
 "Done", once it has checked the release's files there.
@@ -49,7 +50,7 @@ import urllib.request
 RUNNING = "tronko_running"
 PUBLISHED = "tronko_published"
 DONE = "Done"
-STEPS = (PUBLISHED, "failed_tronko", "failed_upload")
+STEPS = (PUBLISHED, "failed_tronko", "failed_upload", RUNNING)
 
 
 class RefdbError(Exception):
@@ -187,6 +188,8 @@ def step(api: Refdb, primer_id: str, version: str, name: str, git_tag: str | Non
     if name == PUBLISHED and existing.get("step") == DONE:
         # "wait" can run again after the sensor has promoted the row.
         return f"RefDB: {primer_id} {version} is already Done"
+    if name == RUNNING and existing.get("step") in (PUBLISHED, DONE):
+        raise RefdbError(f"RefDB has {primer_id} {version} as {existing['step']}; a published release is not resumed")
     api.set_step(primer_id, version, name, git_tag)
     if name != PUBLISHED:
         return f"RefDB: {primer_id} {version} is {name}"

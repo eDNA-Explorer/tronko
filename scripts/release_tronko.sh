@@ -30,8 +30,13 @@
 #       --tronko-checkout ~/tronko-release [--work DIR] [--steps fetch,build,publish] \
 #       [--config FILE]... [--set KEY=VALUE]... [--threads N] \
 #       [--sp-threshold 0.1 | --min-leaf 500] [--cluster-cutoff N] \
-#       [--tronko-version v1.2.1] [--replace] [--push]
+#       [--tronko-version v1.2.1] [--replace] [--push] [--resume]
 #       [--print-config]
+#
+# --resume carries on a build that stopped (launch.sh resume): fetch is skipped
+# when the inputs are there, and build keeps the work folder, so build-tronko-db.sh
+# skips the steps its cache says are finished (clustering, the cluster trees and
+# tronko-build) and runs the rest again.
 #
 # Needs on PATH: famsa, the tree tool (VeryFastTree, FastTree or
 # raxmlHPC-PTHREADS), nw_reroot, bwa, git, dvc; plus AWS credentials for the
@@ -85,7 +90,7 @@ load_config() {
 
 # --- Options (overrides applied in order, after the config files) -----------
 MARKER="" RCRUX_TAG="" TRONKO_CHECKOUT="" RCRUX_REPO="" RCRUX_POINTER="" FETCH_PRIMERS=() WORK="" STEPS="fetch,build,publish"
-PRINT_CONFIG=0
+PRINT_CONFIG=0 RESUME=0
 OVERRIDES=()  # "config:FILE" or "set:KEY=VALUE"
 PUBLISH_OPTS=()
 while [ $# -gt 0 ]; do
@@ -109,6 +114,7 @@ while [ $# -gt 0 ]; do
         --replace) PUBLISH_OPTS+=(--replace); shift ;;
         --push) PUBLISH_OPTS+=(--push-branch); shift ;;
         --print-config) PRINT_CONFIG=1; shift ;;
+        --resume) RESUME=1; shift ;;
         -h | --help) usage 0 ;;
         *) echo "error: unknown option $1" >&2; usage 2 ;;
     esac
@@ -195,7 +201,9 @@ if has_step build; then
 fi
 
 # ---------------------------------------------------------------------------
-if has_step fetch; then
+if has_step fetch && [ "$RESUME" = 1 ] && [ -s "$INPUT/inputs.json" ]; then
+    say "Fetch $RCRUX_TAG: resumed, the inputs are in $INPUT"
+elif has_step fetch; then
     say "Fetch $RCRUX_TAG"
     FETCH_ARGS=(--marker "$MARKER" --rcrux-tag "$RCRUX_TAG" --out "$INPUT")
     [ -z "$RCRUX_REPO" ] || FETCH_ARGS+=(--rcrux-repo "$RCRUX_REPO")
@@ -273,8 +281,12 @@ if has_step build; then
     [ "$TAXONOMY_COLUMNS" = 2 ] || BUILD_ARGS+=(--taxdump "$INPUT/taxdump")
 
     say "Build"
-    rm -rf "$OUT"
-    : > "$LOG"
+    if [ "$RESUME" = 1 ]; then
+        echo "=== resumed $(date -u +%FT%TZ) ===" >> "$LOG"
+    else
+        rm -rf "$OUT"
+        : > "$LOG"
+    fi
     run bash "$BUILD_SCRIPT" "${BUILD_ARGS[@]}" 2>&1 | tee -a "$LOG"
     [ -s "$OUT/reference_tree.trkb" ] || die "build failed; see $LOG"
     # Sets and counts: a count alone hides one sequence dropped and another repeated.

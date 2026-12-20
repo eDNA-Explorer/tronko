@@ -30,7 +30,7 @@ So `launch.sh` refuses to start unless that checkout's `ops/release` and `script
 A checkout that was not pulled would launch today's image without the copy, and say nothing.
 `--any-checkout` launches with the checkout as it is, to try a change to the launcher.
 
-The VM gets the storage keys and no GitHub credential. Before launching, the launcher reads the rcrux tag with your `gh`: its commit, the marker's `curated.dvc`, `data.dvc` (its NCBI taxdump) and the rcrux remote's settings. The VM then downloads the inputs from that remote by hash. It commits the release on the VM and prints it on the console as a git bundle (a few KB, with its checksum), which the launcher pushes. You can close your laptop while it runs: `launch.sh list` shows the VMs, `launch.sh logs NAME` the build output, and `launch.sh wait NAME` picks one up again. A VM whose build failed is kept, powered off, until `launch.sh delete NAME`.
+The VM gets the storage keys and no GitHub credential. Before launching, the launcher reads the rcrux tag with your `gh`: its commit, the marker's `curated.dvc`, `data.dvc` (its NCBI taxdump) and the rcrux remote's settings. The VM then downloads the inputs from that remote by hash. It commits the release on the VM and prints it on the console as a git bundle (a few KB, with its checksum), which the launcher pushes. You can close your laptop while it runs: `launch.sh list` shows the VMs, `launch.sh logs NAME` the build output, and `launch.sh wait NAME` picks one up again. A VM whose build failed is kept, powered off, until `launch.sh delete NAME`, or until `launch.sh resume NAME [--volume GB]` starts it again where it stopped: a new VM of the same name and flavor on the old one's disk, grown to GB first if given, which skips the steps the build finished (clustering, the cluster trees, tronko-build) with the image it started with. Only a VM launched since `resume` existed can be resumed. `TRONKO_MEM` lines on the console give memory, disk and load every 10 minutes, and the peaks at the end.
 
 The launcher also copies the release's `tronko/` folder to Google Cloud Storage, under `UPLOAD_TO` (default `gs://edna-explorer-ref-dbs/tronko-databases`); `--no-upload` leaves that out.
 The copy is the folder's DVC objects (`files/md5/...`, its `.dir` manifest last), the same layout as on the `tronko` remote.
@@ -38,9 +38,9 @@ That bucket is only a drop-off: a transfer job moves what lands there into the r
 The reference bucket's copy is the `refdbs` DVC remote (`gs://edna-reference-databases/tronko-databases`), which is where a release is read from: `dvc pull -r refdbs databases/<marker>/tronko.dvc`, or `dvc.api.open(path, repo=..., rev=<tag>, remote="refdbs")`.
 DVC reads `.dvc/config` as it was at the tag, so a tag made before the remote was added does not have it; there, give the URL with the call (`remote_config={"url": ...}`).
 `tronko_holdout/` is not copied.
-The VM gets no Google credential for it: the launcher signs an upload policy for that one folder with the `js2-worker` key, good for `UPLOAD_HOURS` (default 48, which has to outlast the build), and the VM uploads with `curl`.
+The VM gets no Google credential for it: the launcher signs an upload policy for that one folder with the `js2-worker` key, good for `UPLOAD_HOURS` (default 168, a week, which has to outlast the build), and the VM uploads with `curl`.
 Anyone who can read the VM's user data in that time can write, and overwrite, objects under that folder.
-A copy that fails does not fail the release, which is already on the `tronko` remote: `launch.sh wait` opens the PR and then says the copy failed.
+A copy that fails does not fail the release, which is already on the `tronko` remote: `launch.sh wait` opens the PR, then copies the release from that remote itself (with `dvc` and the Jetstream S3 keys) and says if that failed too.
 `launch.sh wait` always says what became of the copy: copied, failed, did not run, or not asked for (`--no-upload`).
 
 The release also gets its row in RefDB before the VM exists; `--no-refdb` launches without one, and `--no-upload` only goes with it.

@@ -509,6 +509,7 @@ def carried(refdb: StandIn) -> dict:
         "refdb_url": refdb.url,
         "refdb_stage": "prod",
         "gcs_copy": "1",
+        "resumable": "1",
     }
 
 
@@ -749,8 +750,10 @@ def test_wait_does_not_mark_done_a_release_whose_copy_failed(tmp_path, key_file,
 
     result = wait(tmp_path, key_file, folder)
 
+    # The VM's copy failed, and so did "wait"'s own from the DVC remote: there is no remote here.
     assert result.returncode == 1
-    assert "its copy to Google Cloud Storage failed at 0123 after 3 objects" in result.stderr
+    assert "the VM's copy to Google Cloud Storage failed at 0123 after 3 objects; copying it from here" in result.stdout
+    assert "its copy to Google Cloud Storage failed: " in result.stderr
     assert refdb.step("CO1_Old_Name") == "failed_upload"
     assert refdb.primers["CO1_Old_Name"]["ltsPrimerVersionId"] == "version-1"
     assert deleted(folder)
@@ -812,3 +815,23 @@ def test_wait_for_a_vm_without_a_row_asks_refdb_nothing(tmp_path, key_file):
     assert "copied to Google Cloud Storage: 16 objects" in result.stdout
     assert "RefDB" not in result.stdout + result.stderr
     assert deleted(folder)
+
+
+def test_step_can_put_a_failed_row_back_to_running(refdb):
+    refdb.add_version("CO1_Old_Name", VERSION, "failed_tronko")
+
+    result = row(refdb, "step", "--primer-id", "CO1_Old_Name", "--version", VERSION, "--step", "tronko_running")
+
+    assert result.returncode == 0, result.stderr
+    assert refdb.step("CO1_Old_Name") == "tronko_running"
+
+
+@pytest.mark.parametrize("published", ["tronko_published", "Done"])
+def test_step_does_not_put_a_published_row_back_to_running(refdb, published):
+    refdb.add_version("CO1_Old_Name", VERSION, published)
+
+    result = row(refdb, "step", "--primer-id", "CO1_Old_Name", "--version", VERSION, "--step", "tronko_running")
+
+    assert result.returncode == 1
+    assert "a published release is not resumed" in result.stderr
+    assert refdb.step("CO1_Old_Name") == published
