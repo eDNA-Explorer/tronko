@@ -1440,8 +1440,8 @@ int main(int argc, char **argv){
 		}
 		TSV_LOG_SIMPLE(tsv_log, "RELAYOUT_START");
 		if (ns_streamed || ns_build(numberOfTrees, opt.number_of_cores, 0, ns_check, &nst)){
-			TSV_LOG(tsv_log, "RELAYOUT_DONE", "trees=%d,kernel=%s,store_gib=%.3f,freed_gib=%.3f,rounds=%d,maps=%d,trims=%d,t_transpose=%.2f,t_free=%.2f,t_trim=%.2f,block_reads=%d,block_mb=%zu",
-				numberOfTrees, kernel_name, nst.store_gib, nst.freed_gib, nst.rounds, nst.maps, nst.trims, nst.t_transpose, nst.t_free, nst.t_trim, g_ns_block_reads, g_ns_block_bytes >> 20);
+			TSV_LOG(tsv_log, "RELAYOUT_DONE", "trees=%d,kernel=%s,store_gib=%.3f,freed_gib=%.3f,rounds=%d,maps=%d,trims=%d,t_transpose=%.2f,t_free=%.2f,t_trim=%.2f,block_reads=%d,block_mb=%zu,flat_trees=%d,hybrid_trees=%d",
+				numberOfTrees, kernel_name, nst.store_gib, nst.freed_gib, nst.rounds, nst.maps, nst.trims, nst.t_transpose, nst.t_free, nst.t_trim, g_ns_block_reads, g_ns_block_bytes >> 20, nst.legacy_trees, nst.hybrid_trees);
 			if (opt.verbose_level >= 0){
 				LOG_INFO("Node store built: %d trees, %.3f GiB, kernel %s, %d rounds", numberOfTrees, nst.store_gib, kernel_name, nst.rounds);
 			}

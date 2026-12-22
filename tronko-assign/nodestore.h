@@ -46,7 +46,16 @@ typedef struct ns_tree {
 	                   * sentinel at column p, bit 1 none is */
 	uint8_t **qrow;
 	uint8_t *qw;
-	uint32_t *dbase;
+	uint32_t *dbase;  /* while building: column p's quartets are entries dbase[p]..dbase[p+1]-1 */
+	/* the compact layout, as the kernels read it. Per column (qrow set): row qrow[p] of qw[p]-byte
+	 * indices into a base-by-base table, entry i of base b at D[dofs[p] + b*dk[p] + i]; a column's
+	 * table is its own or the tree-wide one (TRONKO_NS_LAYOUT). Flat (qflat set): one block of
+	 * qtw-byte indices, column p's row at qflat + p*Npad*qtw, into the tree-wide table, entry i of
+	 * base b at D[b*nD + i]. Entry 0 is the +0.0 quartet, entry 1 the sentinel's log(0.01). */
+	uint64_t *dofs;
+	uint32_t *dk;
+	uint8_t *qflat;
+	int qtw;
 } ns_tree_t;
 
 extern ns_tree_t *ns_trees;   /* NULL unless ns_build succeeded */
@@ -63,6 +72,8 @@ typedef struct ns_build_stats {
 	const char *kernel;     /* kernel chosen for scoring */
 	int rounds;             /* relayout rounds (groups of trees transposed together) */
 	int trims;              /* malloc_trim calls */
+	int legacy_trees;       /* fast load: flat trees (one tree-wide table; TRONKO_NS_LAYOUT) */
+	int hybrid_trees;       /* fast load: trees with some columns on the tree-wide table */
 	double store_gib;       /* bytes of Q, D and S */
 	double freed_gib;       /* bytes of per-node arrays released */
 	int maps;               /* mmap regions holding the store (256 MiB slabs and large trees) */
