@@ -31,6 +31,20 @@ typedef struct ns_tree {
 	uint32_t nD;  /* quartets in D; 0 is +0.0 (padding lanes), 1 is log(0.01) (sentinel columns) */
 	uint8_t *S;   /* S[p*SW + n/8] bit n%8 = sigma(n,p) = (posteriornc[n][p*4] == 1) */
 	int prunable; /* every double in D is <= 0 and none is NaN: partial sums never increase */
+	/* Compact layout (TRONKO_NS_COMPACT, default on); Q is then NULL. Column p has its own
+	 * quartets, stored base by base: entry i of base b is D[4*dbase[p] + b*k + i] with
+	 * k = dbase[p+1] - dbase[p]; i = 0 is the +0.0 quartet and i = 1 the sentinel's log(0.01).
+	 * The Npad lane indices i of column p are qw[p] bytes each (1, 2 or 4) at qrow[p] (64-byte
+	 * aligned). Every (n, p) reads back the same four doubles as from Q and D.
+	 * Node order (TRONKO_NS_PERM, default on): node n sits in lane pos[n], the pre-order of the
+	 * tree from its root, so that a 32-lane tile is a piece of one subtree; node_at is the
+	 * inverse. NULL: lane n is node n. */
+	int32_t *pos, *node_at;
+	double *umax;     /* compact only: umax[4p+b] = max(log(0.01), largest base-b double of column p), or NULL */
+	double vmax;      /* largest magnitude of any value a row can add (finite when umax is set) */
+	uint8_t **qrow;
+	uint8_t *qw;
+	uint32_t *dbase;
 } ns_tree_t;
 
 extern ns_tree_t *ns_trees;   /* NULL unless ns_build succeeded */
@@ -72,6 +86,14 @@ int ns_build(int ntrees, int nthreads, int keep_old, int check, ns_build_stats_t
  * fails ns_build's checks. */
 int ns_build_streamed(int ntrees, int nthreads, int check, int (*load_nodes)(int t, int n0, int n1),
                       void (*tree_loaded)(int t), ns_build_stats_t *st);
+/* ns_build_streamed from the raw float posteriors (read_floats), without per-node arrays, on
+ * nthreads threads; transform(raw, out) is store_PPs_node's arithmetic on four values and
+ * store_node(t, n) is store_PPs_node itself (for the constants check). Not used with check. */
+int ns_build_streamed_fast(int ntrees, int nthreads,
+                           int (*read_floats)(int t, int n0, int n1, float *buf),
+                           void (*store_node)(int t, int n),
+                           void (*transform)(const float *raw, double *out),
+                           void (*tree_loaded)(int t), ns_build_stats_t *st);
 void ns_free_store(int ntrees);
 
 /* getSequenceInNodeWithoutNs from the store: the sentinel from S, the arg-max from T. */

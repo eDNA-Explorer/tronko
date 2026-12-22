@@ -1460,6 +1460,38 @@ static size_t zstd_reader_read(zstd_reader_t *r, void *buf, size_t size) {
     return total;
 }
 
+/* zstd_reader_read for large reads: what is buffered first, then straight into buf, without the
+ * copy through out_buf. The bytes delivered are the same. */
+static size_t zstd_reader_read_direct(zstd_reader_t *r, void *buf, size_t size) {
+    uint8_t *dst = buf;
+    size_t total = 0;
+    if (r->out_pos < r->out_end) {
+        size_t avail = r->out_end - r->out_pos;
+        size_t copy = avail < size ? avail : size;
+        memcpy(dst, r->out_buf + r->out_pos, copy);
+        r->out_pos += copy;
+        total += copy;
+    }
+    while (total < size) {
+        if (r->in_pos >= r->in_end) {
+            if (r->eof) break;
+            r->in_pos = 0;
+            r->in_end = fread(r->in_buf, 1, r->in_buf_size, r->file);
+            if (r->in_end == 0) { r->eof = 1; break; }
+        }
+        ZSTD_inBuffer in = { r->in_buf, r->in_end, r->in_pos };
+        ZSTD_outBuffer out = { dst + total, size - total, 0 };
+        size_t ret = ZSTD_decompressStream(r->dctx, &out, &in);
+        if (ZSTD_isError(ret)) {
+            LOG_ERROR("ZSTD decompression error: %s", ZSTD_getErrorName(ret));
+            break;
+        }
+        r->in_pos = in.pos;
+        total += out.pos;
+    }
+    return total;
+}
+
 static void zstd_reader_close(zstd_reader_t *r) {
     if (!r) return;
     ZSTD_freeDCtx(r->dctx);
@@ -1767,6 +1799,17 @@ int readPosteriorNodes(int t, int n0, int n1) {
 #ifndef OPTIMIZE_MEMORY
     free(temp);
 #endif
+    return 0;
+}
+
+/* The raw posteriors (float, as stored) of nodes [n0, n1) of tree t, the next ones in the file,
+ * into buf: (n1-n0) * numbaseArr[t] * 4 floats, node after node. */
+int readPosteriorFloats(int t, int n0, int n1, float *buf) {
+    size_t bytes = (size_t)(n1 - n0) * (size_t)numbaseArr[t] * 4 * sizeof(float);
+    if (zstd_reader_read_direct(pp_reader, buf, bytes) != bytes) {
+        LOG_ERROR("Failed to read posteriors for tree %d nodes %d-%d (zstd)", t, n0, n1);
+        return -1;
+    }
     return 0;
 }
 
