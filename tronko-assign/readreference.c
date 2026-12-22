@@ -1655,7 +1655,12 @@ int readReferenceBinaryZstd(const char *filename, int *name_specs) {
     }
 
     // === Read Taxonomy Section ===
-    allocateMemoryForTaxArr(numberOfTrees, max_tax_name);
+    /* TRONKO_COMPACT_STRINGS=0: one max-length buffer per string, as before */
+    g_compact_strings = !(getenv("TRONKO_COMPACT_STRINGS") && strcmp(getenv("TRONKO_COMPACT_STRINGS"), "0") == 0);
+    char *str_buf = calloc((size_t)(max_tax_name > max_nodename ? max_tax_name : max_nodename) + 2, 1);
+    if (!str_buf) { LOG_ERROR("Failed to allocate string buffer"); zstd_reader_close(r); return -1; }
+    if (g_compact_strings) allocateMemoryForTaxArrCompact(numberOfTrees);
+    else allocateMemoryForTaxArr(numberOfTrees, max_tax_name);
 
     for (int t = 0; t < numberOfTrees; t++) {
         uint32_t tree_tax_size = zstd_read_u32(r);
@@ -1665,7 +1670,12 @@ int readReferenceBinaryZstd(const char *filename, int *name_specs) {
         for (int s = 0; s < numspecArr[t]; s++) {
             for (int l = 0; l < 7; l++) {
                 uint16_t len = zstd_read_u16(r);
-                if (len > 0 && len <= (uint16_t)(max_tax_name + 1)) {
+                if (len > 0 && len <= (uint16_t)(max_tax_name + 1) && g_compact_strings) {
+                    /* the string a zero-filled max_tax_name + 1 buffer would hold */
+                    memset(str_buf, 0, (size_t)max_tax_name + 2);
+                    zstd_reader_read(r, str_buf, len);
+                    taxonomyArr[t][s][l] = str_intern(str_buf);
+                } else if (len > 0 && len <= (uint16_t)(max_tax_name + 1)) {
                     zstd_reader_read(r, taxonomyArr[t][s][l], len);
                 } else if (len > 0) {
                     LOG_WARN("Taxonomy string length %d exceeds max %d", len, max_tax_name);
@@ -1681,6 +1691,7 @@ int readReferenceBinaryZstd(const char *filename, int *name_specs) {
 
         LOG_DEBUG("Tree %d: read %d taxonomy entries (zstd)", t, numspecArr[t]);
     }
+    str_intern_done();
 
     // === Read Node Section ===
     treeArr = malloc(numberOfTrees * sizeof(struct node *));
@@ -1727,7 +1738,11 @@ int readReferenceBinaryZstd(const char *filename, int *name_specs) {
         for (int n = 0; n < (int)num_nodes; n++) {
             if (name_offsets[n] > 0) {
                 uint16_t len = zstd_read_u16(r);
-                if (len > 0 && len <= (uint16_t)(max_nodename + 1)) {
+                if (len > 0 && len <= (uint16_t)(max_nodename + 1) && g_compact_strings) {
+                    memset(str_buf, 0, (size_t)max_nodename + 2);
+                    zstd_reader_read(r, str_buf, len);
+                    treeArr[t][n].name = str_arena_copy(str_buf, strlen(str_buf));
+                } else if (len > 0 && len <= (uint16_t)(max_nodename + 1)) {
                     zstd_reader_read(r, treeArr[t][n].name, len);
                 }
             }
@@ -1751,6 +1766,8 @@ int readReferenceBinaryZstd(const char *filename, int *name_specs) {
             fflush(g_tsv_log_file);
         }
     }
+
+    free(str_buf);
 
     /* The posterior section is left unread: main reads it with readPosteriorNodes, in file order,
      * either all at once (readAllPosteriors) or in batches straight into the node store. */

@@ -2109,7 +2109,7 @@ int main(int argc, char **argv){
 		for(j=0; j<2*numspecArr[i]-1; j++){
 			free(treeArr[i][j].posteriornc);  /* Single free per node (1D array) */
 		}
-		for(j=numspecArr[i]-1; j<(2*numspecArr[i]-1); j++){
+		for(j=numspecArr[i]-1; j<(2*numspecArr[i]-1) && !g_compact_strings; j++){
 			free(treeArr[i][j].name);
 		}
 		free(treeArr[i]);
@@ -2124,6 +2124,15 @@ int main(int argc, char **argv){
 	}
 	
 	// Free taxonomyArr - 4-dimensional array [trees][species][taxonomy_levels][taxonomy_names]
+	if (taxonomyArr && g_compact_strings) {
+		for(i=0; i<numberOfTrees; i++){
+			if (numspecArr[i] > 0) free(taxonomyArr[i][0]);   /* the block of pointers */
+			free(taxonomyArr[i]);
+		}
+		free(taxonomyArr);
+		taxonomyArr = NULL;
+		str_arena_free();
+	}
 	if (taxonomyArr) {
 		for(i=0; i<numberOfTrees; i++){
 			if (taxonomyArr[i]) {

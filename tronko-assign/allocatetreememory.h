@@ -12,5 +12,11 @@ void allocatetreememory_for_nucleotide_Arr(int numberOfTrees);
 void allocateTreeArrMemory(int whichPartition, int max_nodename, int with_posteriors);
 void *calloc_check(size_t nmemb, size_t size);
 void allocateMemoryForTaxArr(int whichPartitions, int max_tax_name_len);
+void allocateMemoryForTaxArrCompact(int whichPartitions);
+extern int g_compact_strings;
+char *str_arena_copy(const char *s, size_t n);
+char *str_intern(const char *s);
+void str_intern_done(void);
+void str_arena_free(void);
 void getReverseComplement(char *read, char *reverseComplement, int max_query_length);
 #endif /* _ALLOC_TREE */
