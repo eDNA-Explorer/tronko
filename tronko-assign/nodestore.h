@@ -25,11 +25,11 @@ typedef struct ns_tree {
 	int N;        /* nodes, 2*numspecArr[t]-1 */
 	int Npad;     /* N rounded up to a multiple of 8; lanes N..Npad-1 hold +0.0 */
 	int L;        /* alignment columns, numbaseArr[t] */
-	int SW;       /* bytes per sentinel row, Npad/8 */
+	int SW;       /* Npad/8 (unused: S is stored tile by tile, see NS_SWORD in nodestore.c) */
 	uint32_t *Q;  /* Q[p*Npad + n] = index into D of node n's quartet at column p */
 	double *D;    /* D[4*q + b] = sigma(n,p) ? log(0.01) : posteriornc[n][p*4+b]; each distinct quartet once */
 	uint32_t nD;  /* quartets in D; 0 is +0.0 (padding lanes), 1 is log(0.01) (sentinel columns) */
-	uint8_t *S;   /* S[p*SW + n/8] bit n%8 = sigma(n,p) = (posteriornc[n][p*4] == 1) */
+	uint8_t *S;   /* sigma(n,p) = (posteriornc[n][p*4] == 1), 32 lanes per word, tile by tile (NS_SWORD) */
 	int prunable; /* every double in D is <= 0 and none is NaN: partial sums never increase */
 	/* Compact layout (TRONKO_NS_COMPACT, default on); Q is then NULL. Column p has its own
 	 * quartets, stored base by base: entry i of base b is D[4*dbase[p] + b*k + i] with
@@ -42,6 +42,8 @@ typedef struct ns_tree {
 	int32_t *pos, *node_at;
 	double *umax;     /* compact only: umax[4p+b] = max(log(0.01), largest base-b double of column p), or NULL */
 	double vmax;      /* largest magnitude of any value a row can add (finite when umax is set) */
+	uint8_t *G;       /* with umax: G[g*L + p] for the 256 lanes of group g: bit 0 every real lane is a
+	                   * sentinel at column p, bit 1 none is */
 	uint8_t **qrow;
 	uint8_t *qw;
 	uint32_t *dbase;
@@ -125,6 +127,7 @@ typedef struct ns_block ns_block_t;
 typedef struct ns_counters {
 	long blocks, reads, slots, jobs, rows, kernel_calls, budget_closes;
 	long tiles, tiles_pruned, rows_done, rows_total;   /* exact pruning (TRONKO_NS_PRUNE) */
+	long tiles_instant, groups_pruned;                 /* pruned before any row: by the tile's or its group's bound */
 } ns_counters_t;
 
 /* Kernel: every slot's jobs, tile by tile. Chosen once, before any placement thread starts. */

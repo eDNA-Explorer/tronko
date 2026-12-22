@@ -81,6 +81,11 @@ ns_kernel_fn ns_kernel = NULL;
 static double ns_log001, ns_log025;    /* getscore_Arr's log(0.01) and log(0.25) */
 static int ns_compact = 1;   /* TRONKO_NS_COMPACT=0: keep Q and the tree-wide D */
 static void ns_set_ubound(ns_tree_t *s);
+/* The sentinel bits, tile by tile: the 32-bit word of column p and the 32 lanes from 32*T is
+ * ((uint32_t *)S)[T*L + p], lane n at bit n%32. A tile's words for consecutive columns are
+ * contiguous. */
+#define NS_SWORD(s, p, n) (((uint32_t *)(s)->S)[((size_t)(n) >> 5) * (size_t)(s)->L + (size_t)(p)])
+#define NS_SBYTES(s) (((((size_t)(s)->Npad + 31) / 32) * (size_t)(s)->L * 4 + 63) & ~(size_t)63)
 #define NS_LANE(s, n) ((s)->pos ? (size_t)(s)->pos[(n)] : (size_t)(n))   /* lane of node n */
 
 int ns_options_eligible(int use_nw, int use_leaf_portion, int print_all_nodes, int enable_pruning,
@@ -149,7 +154,7 @@ void ns_free_store(int ntrees)
 		free(s->pos); free(s->node_at);
 		free(s->D);
 		if (s->qrow) for (int p = 0; p < s->L; p++) free(s->qrow[p]);
-		free(s->qrow); free(s->qw); free(s->dbase); free(s->umax);
+		free(s->qrow); free(s->qw); free(s->dbase); free(s->umax); free(s->G);
 	}
 	for (int i = 0; i < ns_nmaps; i++) munmap(ns_maps[i].addr, ns_maps[i].len);
 	free(ns_maps);
@@ -372,7 +377,7 @@ static void ns_index_nodes(int t, int n0, int n1)
 		for (int p = 0; p < s->L; p++) {
 			const type_of_PP *v = src + PP_IDX(p, 0);
 			if (v[0] == 1) {   /* the sentinel test of getscore_Arr, on the same double */
-				s->S[(size_t)p * s->SW + (ln >> 3)] |= (uint8_t)(1u << (ln & 7));
+				NS_SWORD(s, p, ln) |= 1u << (ln & 31);
 				s->Q[(size_t)p * Np + ln] = 1;
 			} else {
 				const double q[4] = { v[0], v[1], v[2], v[3] };
@@ -391,7 +396,7 @@ static double ns_now(void)
 
 static int ns_sbit(const ns_tree_t *s, int p, int n)
 {
-	return (s->S[(size_t)p * s->SW + ((size_t)n >> 3)] >> (n & 7)) & 1;
+	return (NS_SWORD(s, p, n) >> (n & 31)) & 1;
 }
 
 /* Self-check of nodes [n0, n1) of one tree against their per-node arrays (TRONKO_NODESTORE_CHECK=1). */
@@ -512,7 +517,7 @@ static void ns_alloc_tree(int t, ns_build_stats_t *st)
 {
 	ns_tree_t *s = &ns_trees[t];
 	size_t tbytes = ((size_t)s->L * (size_t)s->Npad * sizeof(uint32_t) + 63) & ~(size_t)63;
-	size_t sbytes = ((size_t)s->L * (size_t)s->SW + 63) & ~(size_t)63;
+	size_t sbytes = NS_SBYTES(s);
 	if (ns_compact) {
 		size_t len = tbytes > 0 ? tbytes : 64;
 		void *q = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -704,6 +709,24 @@ static void ns_set_ubound(ns_tree_t *s)
 	if (!(vmax < INFINITY)) { free(u); return; }   /* -inf or NaN somewhere: no bound */
 	s->umax = u;
 	s->vmax = vmax;
+	/* the group flags, from the sentinel words of the group's tiles (real lanes only) */
+	const size_t ntile = ((size_t)s->N + 31) / 32, ng = (ntile + 7) / 8;
+	s->G = malloc(ng * (size_t)s->L + 1);
+	if (!s->G) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
+	for (size_t g = 0; g < ng; g++) {
+		uint8_t *gr = s->G + g * (size_t)s->L;
+		memset(gr, 3, (size_t)s->L);
+		for (size_t T = 8 * g; T < 8 * g + 8 && T < ntile; T++) {
+			const size_t t0 = 32 * T;
+			const uint32_t real = t0 + 32 <= (size_t)s->N ? 0xFFFFFFFFu : (uint32_t)((1ull << (s->N - t0)) - 1);
+			const uint32_t *wd = (const uint32_t *)s->S + T * (size_t)s->L;
+			for (int p = 0; p < s->L; p++) {
+				uint32_t w = wd[p] & real;
+				if (w != real) gr[p] &= (uint8_t)~1u;
+				if (w != 0) gr[p] &= (uint8_t)~2u;
+			}
+		}
+	}
 }
 
 /* The lane index of (column p, lane n) in the compact layout. */
@@ -988,12 +1011,11 @@ static void *ns_fw_batch(void *arg)
 	for (int b0 = w->n0; b0 < w->n1; b0 += 64) {
 		int b1 = b0 + 64 < w->n1 ? b0 + 64 : w->n1;
 		for (int p = w->p_lo; p < w->p_hi; p++) {
-			uint8_t *srow = s->S + (size_t)p * s->SW;
 			for (int n = b0; n < b1; n++) {
 				const float *raw = w->buf + ((size_t)(n - w->n0) * L + (size_t)p) * 4;
 				uint32_t v = ns_col_lookup(w, s, p, raw);
 				const size_t ln = NS_LANE(s, n);
-				if (v == 1) srow[ln >> 3] |= (uint8_t)(1u << (ln & 7));
+				if (v == 1) NS_SWORD(s, p, ln) |= 1u << (ln & 31);
 				uint8_t *r = s->qrow[p];
 				if (s->qw[p] == 1) r[ln] = (uint8_t)v;
 				else if (s->qw[p] == 2) ((uint16_t *)r)[ln] = (uint16_t)v;
@@ -1093,7 +1115,7 @@ int ns_build_streamed_fast(int ntrees, int nthreads,
 		ns_tree_t *s = &ns_trees[b->t];
 		if (b->t != cur_t) {
 			cur_t = b->t;
-			size_t sbytes = ((size_t)s->L * (size_t)s->SW + 63) & ~(size_t)63;
+			size_t sbytes = NS_SBYTES(s);
 			s->S = (uint8_t *)ns_alloc(sbytes > 0 ? sbytes : 64);
 			st->store_gib += (double)sbytes / G;
 			ns_compact_shapes(s);
@@ -1222,17 +1244,15 @@ static void ns_special(const ns_tree_t *t, int32_t c, size_t t0, int w, double *
 {
 	int s = -2 - c;
 	if (s < t->L) {
-		const uint8_t *row = t->S + (size_t)s * t->SW;
 		for (int x = 0; x < w; x++) {
 			size_t n = t0 + (size_t)x;
-			if ((row[n >> 3] >> (n & 7)) & 1) acc[x] = acc[x] + 0;
+			if ((NS_SWORD(t, s, n) >> (n & 31)) & 1) acc[x] = acc[x] + 0;
 			else acc[x] = acc[x] + ns_log025;
 		}
 	} else {
-		const uint8_t *row = t->S + (size_t)(s - t->L) * t->SW;
 		for (int x = 0; x < w; x++) {
 			size_t n = t0 + (size_t)x;
-			if ((row[n >> 3] >> (n & 7)) & 1) acc[x] = acc[x] + ns_log001;
+			if ((NS_SWORD(t, s - t->L, n) >> (n & 31)) & 1) acc[x] = acc[x] + ns_log001;
 		}
 	}
 }
@@ -1488,7 +1508,7 @@ static __thread size_t ns_rcap = 0;
 static inline uint32_t ns_sbits32(const ns_tree_t *t, int p, size_t t0)
 {
 	uint32_t v;
-	memcpy(&v, t->S + (size_t)p * t->SW + (t0 >> 3), 4);
+	v = NS_SWORD(t, p, t0);
 	return v;
 }
 
@@ -1518,10 +1538,67 @@ static void ns_suffix_bound(const ns_tree_t *t, const int32_t *code, int nc, siz
 	}
 }
 
+/* The bound of every real lane of group g over all rows of the slot's jobs (see ns_tile_avx2). */
+static double ns_group_bound(const ns_tree_t *t, const ns_slot_t *sl, const int32_t *codes, size_t g)
+{
+	const uint8_t *gr = t->G + g * (size_t)t->L;
+	double whole = 0;
+	for (int j = 0; j < sl->njob; j++) {
+		const int32_t *code = codes + sl->code_off[j];
+		double R = 0;
+		for (int k = sl->ncode[j] - 1; k >= 0; k--) {
+			const int32_t c = code[k];
+			double u;
+			if (c >= 0) u = (gr[c >> 2] & 1) ? ns_log001 : t->umax[c];
+			else if (c == -1) u = ns_log001;
+			else {
+				int s_ = -2 - c;
+				if (s_ < t->L) u = (gr[s_] & 2) ? ns_log025 : 0.0;
+				else u = (gr[s_ - t->L] & 1) ? ns_log001 : 0.0;
+			}
+			R = u + R;
+		}
+		whole = whole + R;
+	}
+	return whole;
+}
+
+/* R[k] for the group's flags, like ns_suffix_bound (a valid, looser bound for each tile of the group). */
+static void ns_suffix_group(const ns_tree_t *t, const int32_t *code, int nc, const uint8_t *gr, double *R)
+{
+	R[nc] = 0;
+	for (int k = nc - 1; k >= 0; k--) {
+		const int32_t c = code[k];
+		double u;
+		if (c >= 0) u = (gr[c >> 2] & 1) ? ns_log001 : t->umax[c];
+		else if (c == -1) u = ns_log001;
+		else {
+			int s_ = -2 - c;
+			if (s_ < t->L) u = (gr[s_] & 2) ? ns_log025 : 0.0;
+			else u = (gr[s_ - t->L] & 1) ? ns_log001 : 0.0;
+		}
+		R[k] = u + R[k + 1];
+	}
+}
+
+static int ns_tilebound_on(void)
+{
+	static int on = -1;
+	if (on < 0) on = getenv("TRONKO_NS_TILEBOUND") && strcmp(getenv("TRONKO_NS_TILEBOUND"), "1") == 0;
+	return on;
+}
+
+static double ns_slack(const ns_tree_t *t, const ns_slot_t *sl)
+{
+	double rows = 0;
+	for (int j = 0; j < sl->njob; j++) rows += sl->ncode[j];
+	return 1e-15 * rows * rows * t->vmax + 1e-9;
+}
+
 /* One slot on one 32-node tile. Returns 1 if the tile was pruned. thr == -inf disables pruning. */
 __attribute__((target("avx2")))
 static int ns_tile_avx2(const ns_tree_t *t, const ns_slot_t *sl, const int32_t *codes, double *arena,
-                        size_t t0, double thr, long *rows_done)
+                        size_t t0, double thr, long *rows_done, const double *gR)
 {
 	const size_t Np = (size_t)t->Npad;
 	const __m256d k01 = _mm256_set1_pd(ns_log001);
@@ -1535,7 +1612,13 @@ static int ns_tile_avx2(const ns_tree_t *t, const ns_slot_t *sl, const int32_t *
 	double rtail[2] = { 0, 0 };   /* R of the jobs after this one, from their first row */
 	__m256d tvu = tv;
 	int ub = check && t->umax != NULL;
-	if (ub) {
+	if (ub && gR) {
+		/* the group's suffix bounds, computed once for all its tiles (the group bound itself is
+		 * above thr, so no instant test here) */
+		R[0] = gR;
+		if (sl->njob == 2) { R[1] = gR + sl->ncode[0] + 1; rtail[0] = R[1][0]; }
+		tvu = _mm256_set1_pd(thr - ns_slack(t, sl));
+	} else if (ub) {
 		int tot = 0;
 		for (int j = 0; j < sl->njob; j++) tot += sl->ncode[j] + 1;
 		if ((size_t)tot > ns_rcap) {
@@ -1554,13 +1637,15 @@ static int ns_tile_avx2(const ns_tree_t *t, const ns_slot_t *sl, const int32_t *
 			rows += sl->ncode[j];
 		}
 		if (sl->njob == 2) rtail[0] = R[1][0];
-		const double slack = 1e-15 * rows * rows * t->vmax + 1e-9;
+		(void)rows;
+		const double slack = ns_slack(t, sl);
 		const double thru = thr - slack;
 		tvu = _mm256_set1_pd(thru);
 		double whole = sl->njob > 0 ? R[0][0] + rtail[0] : 0.0;
 		if (sl->njob > 0 && whole < thru) {
 			const __m256d ninf = _mm256_set1_pd(-INFINITY);
 			for (int i = 0; i < 8; i++) _mm256_store_pd(out + 4 * i, ninf);
+			*rows_done -= 1;   /* tells the driver: pruned before any row */
 			return 1;
 		}
 	}
@@ -1639,25 +1724,80 @@ static void ns_kernel_avx2_prune(const ns_tree_t *t, ns_slot_t *const *slots, in
 		for (int i = 0; i < nslots; i++) {
 			const ns_slot_t *sl = slots[i];
 			if (sl->seed < 0) continue;
-			ns_tile_avx2(t, sl, codes, arena, (size_t)sl->seed, -INFINITY, &rows_done);
+			ns_tile_avx2(t, sl, codes, arena, (size_t)sl->seed, -INFINITY, &rows_done, NULL);
 			for (int j = 0; j < sl->njob; j++) rows_total += sl->big[j] ? 0 : sl->ncode[j];
 			tiles++;
 			if (rprune[sl->read]) ns_update_best(t, sl, arena, (size_t)sl->seed, &best[sl->read]);
 		}
 	} else {
-		for (size_t t0 = 0; t0 < full; t0 += 32) {
+		unsigned char gdead[nslots > 0 ? nslots : 1];
+		long instant = 0, gpruned = 0;
+		/* per slot: its group suffix bounds, at goff[i] in the thread's buffer */
+		size_t goff[nslots > 0 ? nslots : 1], gtot = 0;
+		const int use_g = t->G != NULL && !ns_tilebound_on();
+		for (int i = 0; i < nslots; i++) {
+			goff[i] = gtot;
+			for (int j = 0; j < slots[i]->njob; j++) gtot += (size_t)slots[i]->ncode[j] + 1;
+		}
+		static __thread double *gbuf = NULL;
+		static __thread size_t gcap = 0;
+		if (use_g && gtot > gcap) {
+			gcap = gtot * 2;
+			free(gbuf);
+			gbuf = malloc(gcap * sizeof(double));
+			if (!gbuf) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
+		}
+		for (size_t g0 = 0; g0 < full; g0 += 256) {
+			const size_t g1 = g0 + 256 < full ? g0 + 256 : full;
+			/* a group whose bound is below a slot's threshold: none of its tiles is computed */
 			for (int i = 0; i < nslots; i++) {
 				const ns_slot_t *sl = slots[i];
-				if ((size_t)sl->seed == t0) continue;
-				const int rp = rprune[sl->read];
-				double thr = rp ? best[sl->read] - Cinterval : -INFINITY;
-				int pr = ns_tile_avx2(t, sl, codes, arena, t0, thr, &rows_done);
-				for (int j = 0; j < sl->njob; j++) rows_total += sl->big[j] ? 0 : sl->ncode[j];
-				tiles++;
-				if (pr) pruned++;
-				else if (rp) ns_update_best(t, sl, arena, t0, &best[sl->read]);
+				gdead[i] = 0;
+				if (!rprune[sl->read] || t->G == NULL) continue;
+				const double thr = best[sl->read] - Cinterval;
+				if (!(thr > -INFINITY)) continue;
+				double gb;
+				if (use_g) {
+					const uint8_t *gr = t->G + (g0 / 256) * (size_t)t->L;
+					double *R = gbuf + goff[i];
+					for (int j = 0; j < sl->njob; j++) {
+						ns_suffix_group(t, codes + sl->code_off[j], sl->ncode[j], gr, R);
+						R += sl->ncode[j] + 1;
+					}
+					gb = gbuf[goff[i]] + (sl->njob == 2 ? gbuf[goff[i] + sl->ncode[0] + 1] : 0.0);
+					if (sl->njob == 0) gb = 0;
+				} else gb = ns_group_bound(t, sl, codes, g0 / 256);
+				if (gb < thr - ns_slack(t, sl)) {
+					gdead[i] = 1;
+					gpruned++;
+					for (size_t t0 = g0; t0 < g1; t0 += 32) {
+						if ((size_t)sl->seed == t0) continue;   /* computed in full already (and below thr) */
+						double *out = arena + sl->out + t0;
+						for (int x = 0; x < 32; x++) out[x] = -INFINITY;
+						for (int j = 0; j < sl->njob; j++) rows_total += sl->big[j] ? 0 : sl->ncode[j];
+						tiles++; pruned++; instant++;
+					}
+				}
+			}
+			for (size_t t0 = g0; t0 < g1; t0 += 32) {
+				for (int i = 0; i < nslots; i++) {
+					const ns_slot_t *sl = slots[i];
+					if ((size_t)sl->seed == t0 || gdead[i]) continue;
+					const int rp = rprune[sl->read];
+					double thr = rp ? best[sl->read] - Cinterval : -INFINITY;
+					long before = rows_done;
+					const int gok = use_g && rp && best[sl->read] - Cinterval > -INFINITY;
+					int pr = ns_tile_avx2(t, sl, codes, arena, t0, thr, &rows_done, gok ? gbuf + goff[i] : NULL);
+					if (rows_done == before - 1) { rows_done = before; instant++; }
+					for (int j = 0; j < sl->njob; j++) rows_total += sl->big[j] ? 0 : sl->ncode[j];
+					tiles++;
+					if (pr) pruned++;
+					else if (rp) ns_update_best(t, sl, arena, t0, &best[sl->read]);
+				}
 			}
 		}
+		cnt->tiles_instant += instant;
+		cnt->groups_pruned += gpruned;
 		for (size_t t0 = full; t0 < Np; t0 += 8)
 			for (int i = 0; i < nslots; i++) ns_slot_tile_plain8(t, slots[i], codes, arena, t0);
 	}
