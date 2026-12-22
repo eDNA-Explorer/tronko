@@ -81,7 +81,17 @@ ns_kernel_fn ns_kernel = NULL;
 static double ns_log001, ns_log025;    /* getscore_Arr's log(0.01) and log(0.25) */
 static int ns_compact = 1;   /* TRONKO_NS_COMPACT=0: keep Q and the tree-wide D */
 static void ns_set_ubound(ns_tree_t *s);
+static void ns_set_groups(ns_tree_t *s);
 static void ns_set_dofs_compact(ns_tree_t *s);
+
+static int ns_w3_on(void)
+{
+	static int on = -1;
+	if (on < 0) on = !(getenv("TRONKO_NS_W3") && strcmp(getenv("TRONKO_NS_W3"), "0") == 0);
+	return on;
+}
+
+static inline uint32_t ns_get3(const uint8_t *r, size_t n) { const uint8_t *b = r + 3 * n; return (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16; }
 
 /* Where column p's row and table are (either compact form). */
 static inline void ns_colsel(const ns_tree_t *t, int p, int b, const double **d, const uint8_t **rb, int *w)
@@ -97,6 +107,13 @@ static inline void ns_colsel(const ns_tree_t *t, int p, int b, const double **d,
 	}
 }
 #define NS_IS_COMPACT(t) ((t)->qrow != NULL || (t)->qflat != NULL)
+
+/* Lane n's index at column p (compact forms). Index 1 is the sentinel's and nothing else's, so
+ * a tree loaded by ns_build_streamed_fast keeps no S: sigma(n, p) = (index == 1). */
+static inline uint32_t ns_ridx(const uint8_t *rb, int w, size_t n)
+{
+	return w == 1 ? rb[n] : (w == 2 ? ((const uint16_t *)rb)[n] : (w == 3 ? ns_get3(rb, n) : ((const uint32_t *)rb)[n]));
+}
 /* The sentinel bits, tile by tile: the 32-bit word of column p and the 32 lanes from 32*T is
  * ((uint32_t *)S)[T*L + p], lane n at bit n%32. A tile's words for consecutive columns are
  * contiguous. */
@@ -412,6 +429,11 @@ static double ns_now(void)
 
 static int ns_sbit(const ns_tree_t *s, int p, int n)
 {
+	if (!s->S) {
+		const double *d; const uint8_t *rb; int w;
+		ns_colsel(s, p, 0, &d, &rb, &w);
+		return ns_ridx(rb, w, (size_t)n) == 1;
+	}
 	return (NS_SWORD(s, p, n) >> (n & 31)) & 1;
 }
 
@@ -757,7 +779,12 @@ static void ns_set_ubound(ns_tree_t *s)
 	if (!(vmax < INFINITY)) { free(u); return; }   /* -inf or NaN somewhere: no bound */
 	s->umax = u;
 	s->vmax = vmax;
-	/* the group flags, from the sentinel words of the group's tiles (real lanes only) */
+	ns_set_groups(s);
+}
+
+/* the group flags, from the sentinel words of the group's tiles (real lanes only) */
+static void ns_set_groups(ns_tree_t *s)
+{
 	const size_t ntile = ((size_t)s->N + 31) / 32, ng = (ntile + 7) / 8;
 	s->G = malloc(ng * (size_t)s->L + 1);
 	if (!s->G) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
@@ -792,7 +819,7 @@ static inline void ns_quartet_get(const ns_tree_t *s, int p, size_t n, double *o
 		const uint8_t *rb;
 		int w;
 		ns_colsel(s, p, 0, &d, &rb, &w);
-		const uint32_t v = w == 1 ? rb[n] : (w == 2 ? ((const uint16_t *)rb)[n] : ((const uint32_t *)rb)[n]);
+		const uint32_t v = w == 1 ? rb[n] : (w == 2 ? ((const uint16_t *)rb)[n] : (w == 3 ? ns_get3(rb, n) : ((const uint32_t *)rb)[n]));
 		const size_t k = s->qflat ? (size_t)s->nD : (size_t)s->dk[p];
 		for (int b = 0; b < 4; b++) out[b] = d[b * k + v];
 		return;
@@ -967,11 +994,12 @@ int ns_build_streamed(int ntrees, int nthreads, int check, int (*load_nodes)(int
  * at a time, until a non-sentinel column is found, exactly as there.
  */
 typedef struct ns_col {
-	uint32_t *hkey;   /* 4 words per slot: the float bits */
-	uint32_t *hval;   /* 1 sentinel, local index >= 2, or 0 = empty */
+	uint32_t *hs;     /* open addressing: entry + 1, 0 = empty */
 	uint32_t hcap, hcount;
-	double *dq;       /* quartets 2.., 4 doubles each */
-	uint32_t nq, qcap;
+	uint32_t *raw;    /* 4 words per entry: the float bits of a distinct raw quartet */
+	uint32_t *lv;     /* per entry: 1 (sentinel) or its local index >= 2 */
+	uint32_t *qe;     /* per local index 2 + i: its entry (transformed again by ns_fw_finish) */
+	uint32_t ne, ecap, nq, qcap;
 } ns_col_t;
 
 typedef struct ns_fw {
@@ -994,19 +1022,16 @@ static inline size_t ns_hash_raw(const uint32_t *k)
 static void ns_col_grow(ns_col_t *c)
 {
 	uint32_t ncap = c->hcap ? 2 * c->hcap : 16;
-	uint32_t *nk = malloc((size_t)ncap * 4 * sizeof(uint32_t));
-	uint32_t *nv = calloc(ncap, sizeof(uint32_t));
-	if (!nk || !nv) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
+	uint32_t *nh = calloc(ncap, sizeof(uint32_t));
+	if (!nh) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
 	size_t mask = ncap - 1;
-	for (size_t i = 0; i < c->hcap; i++) {
-		if (c->hval[i] == 0) continue;
-		size_t h = ns_hash_raw(c->hkey + 4 * i) & mask;
-		while (nv[h] != 0) h = (h + 1) & mask;
-		memcpy(nk + 4 * h, c->hkey + 4 * i, 16);
-		nv[h] = c->hval[i];
+	for (uint32_t e = 0; e < c->ne; e++) {
+		size_t h = ns_hash_raw(c->raw + 4 * (size_t)e) & mask;
+		while (nh[h] != 0) h = (h + 1) & mask;
+		nh[h] = e + 1;
 	}
-	free(c->hkey); free(c->hval);
-	c->hkey = nk; c->hval = nv; c->hcap = ncap;
+	free(c->hs);
+	c->hs = nh; c->hcap = ncap;
 }
 
 /* Widen column p's lane indices to w bytes. */
@@ -1029,8 +1054,8 @@ static inline uint32_t ns_col_lookup(ns_fw_t *w, ns_tree_t *s, int p, const floa
 	uint32_t k[4];
 	memcpy(k, raw, 16);
 	size_t mask = c->hcap - 1, h = ns_hash_raw(k) & mask;
-	for (uint32_t v; (v = c->hval[h]) != 0; h = (h + 1) & mask)
-		if (memcmp(c->hkey + 4 * h, k, 16) == 0) return v;
+	for (uint32_t e1; (e1 = c->hs[h]) != 0; h = (h + 1) & mask)
+		if (memcmp(c->raw + 4 * (size_t)(e1 - 1), k, 16) == 0) return c->lv[e1 - 1];
 	double q[4];
 	w->transform(raw, q);
 	uint32_t v;
@@ -1039,17 +1064,24 @@ static inline uint32_t ns_col_lookup(ns_fw_t *w, ns_tree_t *s, int p, const floa
 	} else {
 		if (c->nq == c->qcap) {
 			c->qcap = c->qcap ? 2 * c->qcap : 8;
-			c->dq = realloc(c->dq, (size_t)c->qcap * 4 * sizeof(double));
-			if (!c->dq) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
+			c->qe = realloc(c->qe, (size_t)c->qcap * sizeof(uint32_t));
+			if (!c->qe) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
 		}
-		memcpy(c->dq + 4 * (size_t)c->nq, q, sizeof q);
+		c->qe[c->nq] = c->ne;
 		v = c->nq++ + 2;
 		if (v == 0xFFFFFFFFu) { fprintf(stderr, "tronko-assign: column index overflow; rerun with TRONKO_NS_COMPACT=0\n"); exit(1); }
 		if (v == 256 && s->qw[p] == 1) ns_col_widen(s, p, 2);
 		else if (v == 65536 && s->qw[p] == 2) ns_col_widen(s, p, 4);
 	}
-	memcpy(c->hkey + 4 * h, k, 16);
-	c->hval[h] = v;
+	if (c->ne == c->ecap) {
+		c->ecap = c->ecap ? 2 * c->ecap : 8;
+		c->raw = realloc(c->raw, (size_t)c->ecap * 4 * sizeof(uint32_t));
+		c->lv = realloc(c->lv, (size_t)c->ecap * sizeof(uint32_t));
+		if (!c->raw || !c->lv) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
+	}
+	memcpy(c->raw + 4 * (size_t)c->ne, k, 16);
+	c->lv[c->ne] = v;
+	c->hs[h] = ++c->ne;
 	if (2 * ++c->hcount > c->hcap) ns_col_grow(c);
 	return v;
 }
@@ -1089,9 +1121,15 @@ static void *ns_fw_finish(void *arg)
 		for (int b = 0; b < 4; b++) {
 			dcol[b * k + 0] = 0.0;
 			dcol[b * k + 1] = ns_log001;
-			for (size_t i = 0; i < c->nq; i++) dcol[b * k + 2 + i] = c->dq[4 * i + b];
 		}
-		free(c->hkey); free(c->hval); free(c->dq);
+		for (size_t i = 0; i < c->nq; i++) {
+			double q[4];
+			float f[4];
+			memcpy(f, c->raw + 4 * (size_t)c->qe[i], sizeof f);   /* the same bits as at the lookup */
+			w->transform(f, q);
+			for (int b = 0; b < 4; b++) dcol[b * k + 2 + i] = q[b];
+		}
+		free(c->hs); free(c->raw); free(c->lv); free(c->qe);
 		memset(c, 0, sizeof(*c));
 	}
 	return NULL;
@@ -1190,68 +1228,85 @@ static int ns_layout_mode(void)
 	return m;
 }
 
-static inline int ns_wof(size_t k) { return k <= 256 ? 1 : (k <= 65536 ? 2 : 4); }
+/* index width of a table of k entries in a final row: 1, 2, 3 or 4 bytes (3: rows carry 4 bytes
+ * of slack, the kernel loads 16 bytes for 4 lanes) */
+static inline int ns_wof(size_t k) { return k <= 256 ? 1 : (k <= 65536 ? 2 : (k <= 16777216 && ns_w3_on() ? 3 : 4)); }
+
+/* ---- the layout of a tree loaded with per-column tables (ns_build_streamed_fast) ----
+ * After the last batch, column p has its distinct raw quartets (cols[p]: raw, qe; local index
+ * v >= 2 is raw entry qe[v-2]; 0 is padding and 1 the sentinel). Their doubles are deduplicated
+ * tree-wide byte for byte (distinct floats often give the same doubles), split among the pool
+ * by hash owner, and the layout with the
+ * smallest store is kept (TRONKO_NS_LAYOUT=auto, the default; =compact: per-column tables;
+ * =flat (or legacy): every column on the tree-wide table):
+ *   compact  each column its own table, base by base, its row 1/2/4 bytes wide;
+ *   hybrid   columns whose row in the tree-wide table's index width is smaller than their own row
+ *            and table use the tree-wide table, the rest keep their own;
+ *   flat     every column on the tree-wide table, all rows in one block.
+ * The doubles are transformed once per kept entry, straight into the final table, so the
+ * per-column tables of the whole tree never exist as doubles unless compact is kept. The
+ * remaining-row bound (umax, vmax) and the prunable flag come out of the same pass. */
 static inline size_t ns_r64(size_t b) { return (b + 63) & ~(size_t)63; }
 
-/* Rewrite the rows of the columns on the tree-wide table: nrow[p] gets gw-byte global indices. */
-typedef struct { ns_tree_t *s; const uint32_t *map; const uint8_t *glob; uint8_t **nrow; int gw, p_lo, p_hi; } ns_cv_t;
-static ns_cv_t ns_cv[65];
-static void *ns_cv_job(void *arg)
-{
-	ns_fw_t *w = arg;
-	ns_cv_t *j = &ns_cv[w - ns_pool.w];
-	ns_tree_t *s = j->s;
-	const size_t Np = (size_t)s->Npad;
-	for (int p = j->p_lo; p < j->p_hi; p++) {
-		if (!j->glob[p]) continue;
-		uint8_t *dst = j->nrow[p];
-		const uint32_t *m = j->map + s->dbase[p];
-		if (j->gw == 1) for (size_t n = 0; n < Np; n++) dst[n] = (uint8_t)m[ns_cidx(s, p, n)];
-		else if (j->gw == 2) for (size_t n = 0; n < Np; n++) ((uint16_t *)dst)[n] = (uint16_t)m[ns_cidx(s, p, n)];
-		else for (size_t n = 0; n < Np; n++) ((uint32_t *)dst)[n] = m[ns_cidx(s, p, n)];
-		free(s->qrow[p]);
-		s->qrow[p] = NULL;
-	}
-	return NULL;
-}
-
-/* The tree-wide deduplication, split among the pool: a quartet belongs to worker (hash >> 58) % nt,
- * which keeps its own table and list; indices are made global afterwards. The zero and log(0.01)
- * quartets are 0 and 1 (byte for byte, as in ns_quartet). */
 typedef struct {
-	const ns_tree_t *s;
-	uint32_t *map;      /* map[dbase[p] + v]: the owner's local index, then the global one */
+	ns_tree_t *s;
+	ns_col_t *cols;
+	void (*transform)(const float *raw, double *out);
+	uint32_t *map;      /* map[dbase[p] + v]: the owner's local index (bit 31: reserved 0/1), then global */
 	int nt, me;
-	double *D;          /* the owner's quartets */
+	double *R;          /* the owner's quartets (doubles, deduplicated byte for byte) */
 	uint32_t nD, cap;
 	uint32_t base;      /* global index of the owner's first */
+	/* the final pass */
+	const uint8_t *glob;
+	uint8_t **nrow;
+	int gw;
+	double *Dn;
+	size_t gofs;        /* offset of the tree-wide table in Dn */
+	size_t gn;          /* its entries */
+	double *u;          /* umax */
+	double vmax;
+	int nonpos;         /* every value <= 0 */
 } ns_dd_t;
 static ns_dd_t ns_dd[65];
-static const double ns_q0[4] = { 0.0, 0.0, 0.0, 0.0 };
-static uint64_t *ns_dd_hh;   /* the hash of every entry, computed once */
-
-static inline void ns_dd_q(const ns_tree_t *s, size_t p, size_t e, double *q)
+static uint32_t *ns_dd_hh;   /* the (32-bit) hash of every entry, computed once */
+static inline uint32_t ns_dd_h32(const double *q) { size_t h = ns_hash(q); return (uint32_t)(h ^ (h >> 32)); }
+static inline void ns_dd_tq(const ns_dd_t *j, const uint32_t *raw, double *q)
 {
-	const size_t k = (size_t)s->dbase[p + 1] - (size_t)s->dbase[p];
-	const double *dcol = s->D + 4 * (size_t)s->dbase[p];
-	for (int b = 0; b < 4; b++) q[b] = dcol[b * k + (e - s->dbase[p])];
+	float f[4];
+	memcpy(f, raw, sizeof f);   /* the bits the lookup transformed */
+	j->transform(f, q);
+}
+static inline int ns_dd_owner(uint32_t h, int nt) { return (int)((h >> 26) % (uint32_t)nt); }
+static inline size_t ns_dd_slot(uint32_t h) { return (size_t)(h * 0x9E3779B1u); }
+static inline const uint32_t *ns_dd_raw(const ns_col_t *c, size_t v) { return c->raw + 4 * (size_t)c->qe[v - 2]; }
+
+/* positional share [lo, hi) of the entries, and the column of lo */
+static inline void ns_dd_share(const ns_dd_t *j, size_t *lo, size_t *hi, size_t *p)
+{
+	const ns_tree_t *s = j->s;
+	const size_t nd = s->dbase[s->L];
+	*lo = nd * (size_t)j->me / (size_t)j->nt;
+	*hi = nd * (size_t)(j->me + 1) / (size_t)j->nt;
+	size_t q = 0;
+	while (q + 1 < (size_t)s->L && s->dbase[q + 1] <= *lo) q++;
+	*p = q;
 }
 
-/* the hashes of this worker's positional share of the entries */
 static void *ns_dd_hash(void *arg)
 {
 	ns_fw_t *w = arg;
 	ns_dd_t *j = &ns_dd[w - ns_pool.w];
 	const ns_tree_t *s = j->s;
-	const size_t nd = s->dbase[s->L];
-	const size_t lo = nd * (size_t)j->me / (size_t)j->nt, hi = nd * (size_t)(j->me + 1) / (size_t)j->nt;
-	size_t p = 0;
-	while (p + 1 < (size_t)s->L && s->dbase[p + 1] <= lo) p++;
+	size_t lo, hi, p;
+	ns_dd_share(j, &lo, &hi, &p);
 	for (size_t e = lo; e < hi; e++) {
 		while (s->dbase[p + 1] <= e) p++;
+		const size_t v = e - s->dbase[p];
+		if (v < 2) { ns_dd_hh[e] = 0; continue; }
 		double q[4];
-		ns_dd_q(s, p, e, q);
-		ns_dd_hh[e] = ns_hash(q);
+		ns_dd_tq(j, ns_dd_raw(&j->cols[p], v), q);
+		ns_dd_hh[e] = ns_dd_h32(q);
 	}
 	return NULL;
 }
@@ -1261,198 +1316,268 @@ static void *ns_dd_job(void *arg)
 	ns_fw_t *w = arg;
 	ns_dd_t *j = &ns_dd[w - ns_pool.w];
 	const ns_tree_t *s = j->s;
-	const double q1[4] = { ns_log001, ns_log001, ns_log001, ns_log001 };
-	size_t hcap = 64, nmine = 0;
 	const size_t nd = s->dbase[s->L];
-	hcap = 64;
-	while (hcap < 4 * (nd / (size_t)j->nt + 16)) hcap *= 2;
+	size_t hcap = 64, nmine = 0;
+	while (hcap < 2 * (nd / (size_t)j->nt / 4 + 16)) hcap *= 2;   /* grows as needed */
 	uint32_t *hs = calloc(hcap, sizeof(uint32_t));
 	j->cap = 1024;
-	j->D = malloc((size_t)j->cap * 4 * sizeof(double));
-	if (!hs || !j->D) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
+	j->R = malloc((size_t)j->cap * 4 * sizeof(double));
+	if (!hs || !j->R) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
 	j->nD = 0;
 	size_t mask = hcap - 1;
 	for (int p = 0; p < s->L; p++) {
 		const size_t k = (size_t)s->dbase[p + 1] - (size_t)s->dbase[p];
-		const double *dcol = s->D + 4 * (size_t)s->dbase[p];
-		const uint64_t *hh = ns_dd_hh + s->dbase[p];
-		for (size_t v = 0; v < k; v++) {
-			const size_t h = hh[v];
-			if ((int)((h >> 58) % (size_t)j->nt) != j->me) continue;
-			double q[4];
-			for (int b = 0; b < 4; b++) q[b] = dcol[b * k + v];
-			uint32_t *out = &j->map[s->dbase[p] + v];
-			if (memcmp(q, ns_q0, sizeof q) == 0) { *out = 0x80000000u; continue; }
-			if (memcmp(q, q1, sizeof q) == 0) { *out = 0x80000001u; continue; }
-			if (2 * (nmine + 1) > hcap) {   /* grow (rare: sized for an even split) */
+		const uint32_t *hh = ns_dd_hh + s->dbase[p];
+		uint32_t *mp = j->map + s->dbase[p];
+		if (j->me == 0) { mp[0] = 0x80000000u; if (k > 1) mp[1] = 0x80000001u; }
+		for (size_t v = 2; v < k; v++) {
+			const uint32_t h = hh[v];
+			if (ns_dd_owner(h, j->nt) != j->me) continue;
+			double key[4];
+			ns_dd_tq(j, ns_dd_raw(&j->cols[p], v), key);
+			if (2 * (nmine + 1) > hcap) {
 				size_t ncap = hcap * 2;
 				uint32_t *nh = calloc(ncap, sizeof(uint32_t));
 				if (!nh) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
 				for (size_t i = 0; i < hcap; i++) {
 					if (!hs[i]) continue;
-					size_t g = ns_hash(j->D + 4 * (size_t)(hs[i] - 1)) & (ncap - 1);
+					size_t g = ns_dd_slot(ns_dd_h32(j->R + 4 * (size_t)(hs[i] - 1))) & (ncap - 1);
 					while (nh[g]) g = (g + 1) & (ncap - 1);
 					nh[g] = hs[i];
 				}
 				free(hs); hs = nh; hcap = ncap; mask = hcap - 1;
 			}
-			size_t g = h & mask;
+			size_t g = ns_dd_slot(h) & mask;
 			uint32_t i;
 			for (; (i = hs[g]) != 0; g = (g + 1) & mask)
-				if (memcmp(j->D + 4 * (size_t)(i - 1), q, sizeof q) == 0) break;
+				if (memcmp(j->R + 4 * (size_t)(i - 1), key, sizeof key) == 0) break;
 			if (i == 0) {
 				if (j->nD == j->cap) {
 					j->cap *= 2;
-					j->D = realloc(j->D, (size_t)j->cap * 4 * sizeof(double));
-					if (!j->D) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
+					j->R = realloc(j->R, (size_t)j->cap * 4 * sizeof(double));
+					if (!j->R) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
 				}
-				memcpy(j->D + 4 * (size_t)j->nD, q, sizeof q);
+				memcpy(j->R + 4 * (size_t)j->nD, key, sizeof key);
 				hs[g] = ++j->nD;
 				i = j->nD;
 				nmine++;
 			}
-			*out = i - 1;
+			mp[v] = i - 1;
 		}
 	}
 	free(hs);
 	return NULL;
 }
 
-/* globalise the indices of the entries this worker owns, and copy its quartets to D */
-static double *ns_dd_D;
-static void *ns_dd_fix(void *arg)
+static inline void ns_dd_note(ns_dd_t *j, const double *q)
+{
+	for (int b = 0; b < 4; b++) {
+		const double v = q[b];
+		if (!(v <= 0)) j->nonpos = 0;
+		if (!(fabs(v) < INFINITY)) j->vmax = INFINITY;
+		else if (fabs(v) > j->vmax) j->vmax = fabs(v);
+	}
+}
+
+/* globalise this worker's positional share of map; transform the owner's quartets into the
+ * tree-wide table; the tables of this worker's local columns */
+static void *ns_dd_fill(void *arg)
 {
 	ns_fw_t *w = arg;
 	ns_dd_t *j = &ns_dd[w - ns_pool.w];
-	const ns_tree_t *s = j->s;
-	const size_t nd = s->dbase[s->L];
-	/* entries are split by position here (ownership is encoded only by the hash) */
-	const size_t lo = nd * (size_t)j->me / (size_t)j->nt, hi = nd * (size_t)(j->me + 1) / (size_t)j->nt;
-	size_t p = 0;
-	while (p + 1 < (size_t)s->L && s->dbase[p + 1] <= lo) p++;
+	ns_tree_t *s = j->s;
+	size_t lo, hi, p;
+	ns_dd_share(j, &lo, &hi, &p);
 	for (size_t e = lo; e < hi; e++) {
-		while (s->dbase[p + 1] <= e) p++;
 		uint32_t m = j->map[e];
 		if (m & 0x80000000u) { j->map[e] = m & 1u; continue; }
-		const int owner = (int)((ns_dd_hh[e] >> 58) % (size_t)j->nt);
-		j->map[e] = ns_dd[owner].base + m;
+		j->map[e] = ns_dd[ns_dd_owner(ns_dd_hh[e], j->nt)].base + m;
 	}
-	memcpy(ns_dd_D + 4 * (size_t)j->base, j->D, (size_t)j->nD * 4 * sizeof(double));
+	double *G = j->Dn + j->gofs;
+	for (uint32_t i = 0; i < j->nD; i++) {
+		const double *q = j->R + 4 * (size_t)i;
+		ns_dd_note(j, q);
+		for (int b = 0; b < 4; b++) G[(size_t)b * j->gn + j->base + i] = q[b];
+	}
+	free(j->R); j->R = NULL;
+	const int L = s->L;
+	const int p_lo = (int)((long)L * j->me / j->nt), p_hi = (int)((long)L * (j->me + 1) / j->nt);
+	for (int c = p_lo; c < p_hi; c++) {
+		if (j->glob[c]) continue;
+		const ns_col_t *col = &j->cols[c];
+		const size_t k = (size_t)s->dbase[c + 1] - (size_t)s->dbase[c];
+		double *dcol = j->Dn + s->dofs[c];
+		for (int b = 0; b < 4; b++) { dcol[b * k + 0] = 0.0; dcol[b * k + 1] = ns_log001; }
+		double um[4] = { ns_log001, ns_log001, ns_log001, ns_log001 };
+		for (size_t v = 2; v < k; v++) {
+			double q[4];
+			float f[4];
+			memcpy(f, ns_dd_raw(col, v), sizeof f);
+			j->transform(f, q);
+			ns_dd_note(j, q);
+			for (int b = 0; b < 4; b++) { dcol[b * k + v] = q[b]; if (um[b] < q[b]) um[b] = q[b]; }
+		}
+		if (j->u) for (int b = 0; b < 4; b++) j->u[4 * c + b] = um[b];
+	}
 	return NULL;
 }
 
-/* The layout of a tree loaded compact (per-column tables), chosen by size (TRONKO_NS_LAYOUT=auto,
- * the default; =compact keeps per-column tables; =legacy or =flat puts every column on the
- * tree-wide table). The tree-wide table is every column's quartets deduplicated byte for byte
- * (so it can only be smaller than their sum); a column moves to it when its row in the table's
- * index width is smaller than its own row and table. Flat: every column on it, one block of rows.
- * The doubles a lane reads are the same in every layout. Returns the store bytes kept;
- * *kind = 0 compact, 1 hybrid, 2 flat. */
-static double ns_finalize(ns_tree_t *s, int nt, size_t nd, size_t qbytes, int *kind)
+/* the rows of this worker's tree-wide columns, their umax; the column tables go */
+static void *ns_dd_rows(void *arg)
+{
+	ns_fw_t *w = arg;
+	ns_dd_t *j = &ns_dd[w - ns_pool.w];
+	ns_tree_t *s = j->s;
+	const size_t Np = (size_t)s->Npad;
+	const int L = s->L;
+	const int p_lo = (int)((long)L * j->me / j->nt), p_hi = (int)((long)L * (j->me + 1) / j->nt);
+	const double *G = j->Dn + j->gofs;
+	for (int p = p_lo; p < p_hi; p++) {
+		ns_col_t *col = &j->cols[p];
+		if (j->glob[p]) {
+			if (!j->nrow[p]) j->nrow[p] = ns_row_alloc((size_t)j->gw * Np + 4);
+			uint8_t *dst = j->nrow[p];
+			const uint32_t *m = j->map + s->dbase[p];
+			if (j->gw == 1) for (size_t n = 0; n < Np; n++) dst[n] = (uint8_t)m[ns_cidx(s, p, n)];
+			else if (j->gw == 2) for (size_t n = 0; n < Np; n++) ((uint16_t *)dst)[n] = (uint16_t)m[ns_cidx(s, p, n)];
+			else if (j->gw == 3) for (size_t n = 0; n < Np; n++) { const uint32_t v = m[ns_cidx(s, p, n)]; dst[3 * n] = (uint8_t)v; dst[3 * n + 1] = (uint8_t)(v >> 8); dst[3 * n + 2] = (uint8_t)(v >> 16); }
+			else for (size_t n = 0; n < Np; n++) ((uint32_t *)dst)[n] = m[ns_cidx(s, p, n)];
+			free(s->qrow[p]);
+			s->qrow[p] = NULL;
+			if (j->u) {
+				const size_t k = (size_t)s->dbase[p + 1] - (size_t)s->dbase[p];
+				double um[4] = { ns_log001, ns_log001, ns_log001, ns_log001 };
+				for (size_t v = 2; v < k; v++)
+					for (int b = 0; b < 4; b++) { const double x = G[(size_t)b * j->gn + m[v]]; if (um[b] < x) um[b] = x; }
+				for (int b = 0; b < 4; b++) j->u[4 * p + b] = um[b];
+			}
+		}
+		free(col->hs); free(col->raw); free(col->lv); free(col->qe);
+		memset(col, 0, sizeof(*col));
+	}
+	return NULL;
+}
+
+/* Returns the store bytes kept; *kind = 0 compact, 1 hybrid, 2 flat. */
+static double ns_finalize(ns_tree_t *s, int nt, size_t nd, size_t qbytes, ns_col_t *cols, ns_fw_t *fw, int *kind)
 {
 	const double compact_bytes = (double)qbytes + 32.0 * (double)nd;
 	const int mode = ns_layout_mode();
 	const size_t Np = (size_t)s->Npad, L = (size_t)s->L;
 	*kind = 0;
-	if (mode == 1) { ns_set_dofs_compact(s); return compact_bytes; }
-	uint32_t *map = malloc((nd > 0 ? nd : 1) * sizeof(uint32_t));
-	if (!map) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
-	for (int i = 0; i < nt; i++) { ns_dd[i].s = s; ns_dd[i].map = map; ns_dd[i].nt = nt; ns_dd[i].me = i; }
-	ns_dd_hh = malloc((nd > 0 ? nd : 1) * sizeof(uint64_t));
-	if (!ns_dd_hh) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
-	ns_pool_round(nt, ns_dd_hash, NULL);
-	ns_pool_round(nt, ns_dd_job, NULL);
+	for (size_t p = 0; p < L; p++) { free(cols[p].hs); cols[p].hs = NULL; free(cols[p].lv); cols[p].lv = NULL; }
+	uint32_t *map = NULL;
 	size_t nD = 2;
-	for (int i = 0; i < nt; i++) { ns_dd[i].base = (uint32_t)nD; nD += ns_dd[i].nD; }
-	const int gw = ns_wof(nD);
-	const double flat_bytes = (double)L * (double)Np * gw + 32.0 * (double)nD;
-	uint8_t *glob = malloc(L + 1);
-	if (!glob) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
-	double hyb_bytes = 32.0 * (double)nD;
+	int gw = 4;
+	uint8_t *glob = NULL;
+	double hyb_bytes = 0, flat_bytes = 0;
 	size_t nloc = 0, nglob = 0;
-	for (size_t p = 0; p < L; p++) {
-		const size_t k = (size_t)s->dbase[p + 1] - (size_t)s->dbase[p];
-		const double lb = (double)ns_r64((size_t)s->qw[p] * Np) + 32.0 * (double)k;
-		const double gb = (double)ns_r64((size_t)gw * Np);
-		glob[p] = mode == 2 || !(lb < gb);
-		if (glob[p]) { hyb_bytes += gb; nglob++; } else { hyb_bytes += lb; nloc += 4 * k; }
+	int choice = 0;   /* 0 compact, 1 hybrid, 2 flat */
+	if (mode != 1) {
+		map = malloc((nd > 0 ? nd : 1) * sizeof(uint32_t));
+		ns_dd_hh = malloc((nd > 0 ? nd : 1) * sizeof(uint32_t));
+		glob = malloc(L + 1);
+		if (!map || !ns_dd_hh || !glob) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
+		for (int i = 0; i < nt; i++) {
+			memset(&ns_dd[i], 0, sizeof ns_dd[i]);
+			ns_dd[i].s = s; ns_dd[i].cols = cols; ns_dd[i].map = map; ns_dd[i].nt = nt; ns_dd[i].me = i;
+			ns_dd[i].transform = fw[0].transform;
+		}
+		ns_pool_round(nt, ns_dd_hash, NULL);
+		ns_pool_round(nt, ns_dd_job, NULL);
+		for (int i = 0; i < nt; i++) { ns_dd[i].base = (uint32_t)nD; nD += ns_dd[i].nD; }
+		gw = ns_wof(nD);
+		flat_bytes = (double)L * (double)Np * gw + 32.0 * (double)nD;
+		hyb_bytes = 32.0 * (double)nD;
+		for (size_t p = 0; p < L; p++) {
+			const size_t k = (size_t)s->dbase[p + 1] - (size_t)s->dbase[p];
+			const double lb = (double)ns_r64((size_t)s->qw[p] * Np) + 32.0 * (double)k;
+			const double gb = (double)ns_r64((size_t)gw * Np + 4);
+			glob[p] = mode == 2 || !(lb < gb);
+			if (glob[p]) { hyb_bytes += gb; nglob++; } else { hyb_bytes += lb; nloc += 4 * k; }
+		}
+		if (mode == 2 || nglob == L) choice = flat_bytes <= hyb_bytes || mode == 2 ? 2 : 1;
+		else choice = hyb_bytes < flat_bytes ? 1 : 2;
+		if (mode == 0 && (nglob == 0 || !((choice == 1 ? hyb_bytes : flat_bytes) < compact_bytes))) choice = 0;
+		if (nD > 0xFFFFFFF0ull) choice = 0;
+		if (getenv("TRONKO_NS_STATS") && strcmp(getenv("TRONKO_NS_STATS"), "2") == 0)
+			fprintf(stderr, "NS_LAYOUT N=%d L=%zu nd=%zu nD=%zu gw=%d nglob=%zu compact_mb=%.1f hyb_mb=%.1f flat_mb=%.1f choice=%d\n",
+			        s->N, L, nd, nD, gw, nglob, compact_bytes / 1048576.0, hyb_bytes / 1048576.0, flat_bytes / 1048576.0, choice);
 	}
-	int choice;   /* 0 compact, 1 hybrid, 2 flat */
-	if (mode == 2 || nglob == L) choice = flat_bytes <= hyb_bytes || mode == 2 ? 2 : 1;
-	else choice = hyb_bytes < flat_bytes ? 1 : 2;
-	if (mode == 0 && (nglob == 0 || !((choice == 1 ? hyb_bytes : flat_bytes) < compact_bytes))) choice = 0;
-	if (nD > 0xFFFFFFF0ull) choice = 0;
 	if (choice == 0) {
-		for (int i = 0; i < nt; i++) free(ns_dd[i].D);
+		for (int i = 0; mode != 1 && i < nt; i++) { free(ns_dd[i].R); ns_dd[i].R = NULL; }
 		free(map); free(glob);
 		free(ns_dd_hh); ns_dd_hh = NULL;
+		s->D = malloc((nd > 0 ? nd : 1) * 4 * sizeof(double));
+		if (!s->D) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
+		s->nD = 0;
+		ns_fw_run(fw, nt, ns_fw_finish);
+		ns_set_prunable(s, 4 * nd);
+		ns_set_ubound(s);
 		ns_set_dofs_compact(s);
 		return compact_bytes;
 	}
-	/* the tree-wide table, quartet by quartet, then base by base */
-	double *Di = malloc(nD * 4 * sizeof(double));
-	if (!Di) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
-	for (int b = 0; b < 4; b++) { Di[b] = 0.0; Di[4 + b] = ns_log001; }
-	ns_dd_D = Di;
-	ns_pool_round(nt, ns_dd_fix, NULL);
-	free(ns_dd_hh); ns_dd_hh = NULL;
-	for (int i = 0; i < nt; i++) free(ns_dd[i].D);
+	if (choice == 2) for (size_t p = 0; p < L; p++) glob[p] = 1;
+	/* the final table: [local columns' tables][tree-wide table], each base by base */
+	const size_t gofs = choice == 2 ? 0 : nloc;
+	double *Dn = malloc((gofs + 4 * nD) * sizeof(double));
+	if (!Dn) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
+	for (int b = 0; b < 4; b++) { Dn[gofs + (size_t)b * nD + 0] = 0.0; Dn[gofs + (size_t)b * nD + 1] = ns_log001; }
+	if (choice == 1) {
+		s->dofs = malloc((L + 1) * sizeof(uint64_t));
+		s->dk = malloc((L + 1) * sizeof(uint32_t));
+		if (!s->dofs || !s->dk) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
+		size_t off = 0;
+		for (size_t p = 0; p < L; p++) {
+			if (glob[p]) { s->dofs[p] = gofs; s->dk[p] = (uint32_t)nD; continue; }
+			const size_t k = (size_t)s->dbase[p + 1] - (size_t)s->dbase[p];
+			s->dofs[p] = off;
+			s->dk[p] = (uint32_t)k;
+			off += 4 * k;
+		}
+	}
+	double *u = NULL;
+	if (ns_ubound_on()) {
+		u = malloc((4 * L + 1) * sizeof(double));
+		if (!u) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
+	}
 	uint8_t **nrow = calloc(L + 1, sizeof(uint8_t *));
 	if (!nrow) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
 	if (choice == 2) {
-		for (size_t p = 0; p < L; p++) glob[p] = 1;
-		s->qflat = (uint8_t *)ns_alloc(L * Np * gw > 0 ? L * Np * gw : 64);   /* zero-filled */
+		s->qflat = (uint8_t *)ns_alloc(L * Np * gw + 4);   /* zero-filled */
 		for (size_t p = 0; p < L; p++) nrow[p] = s->qflat + p * Np * gw;
-	} else {
-		for (size_t p = 0; p < L; p++) if (glob[p]) nrow[p] = ns_row_alloc((size_t)gw * Np);
 	}
 	for (int i = 0; i < nt; i++) {
-		ns_cv[i].s = s; ns_cv[i].map = map; ns_cv[i].glob = glob; ns_cv[i].nrow = nrow; ns_cv[i].gw = gw;
-		ns_cv[i].p_lo = (int)((long)L * i / nt);
-		ns_cv[i].p_hi = (int)((long)L * (i + 1) / nt);
+		ns_dd_t *j = &ns_dd[i];
+		j->glob = glob; j->nrow = nrow; j->gw = gw; j->Dn = Dn; j->gofs = gofs; j->gn = nD; j->u = u;
+		j->vmax = fabs(ns_log001) > fabs(ns_log025) ? fabs(ns_log001) : fabs(ns_log025);
+		j->nonpos = 1;
 	}
-	ns_pool_round(nt, ns_cv_job, NULL);
+	ns_pool_round(nt, ns_dd_fill, NULL);
+	free(ns_dd_hh); ns_dd_hh = NULL;
+	ns_pool_round(nt, ns_dd_rows, NULL);
 	free(map);
-	double *Dn;
+	double vmax = 0;
+	int nonpos = 1;
+	for (int i = 0; i < nt; i++) { if (!(ns_dd[i].vmax <= vmax)) vmax = ns_dd[i].vmax; nonpos &= ns_dd[i].nonpos; }
+	s->prunable = nonpos;
+	if (u && vmax < INFINITY) { s->umax = u; s->vmax = vmax; ns_set_groups(s); }
+	else free(u);
 	if (choice == 2) {
-		Dn = malloc(nD * 4 * sizeof(double));
-		if (!Dn) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
-		for (size_t i = 0; i < nD; i++) for (int b = 0; b < 4; b++) Dn[(size_t)b * nD + i] = Di[4 * i + b];
 		free(s->qrow); s->qrow = NULL;
 		free(s->qw); s->qw = NULL;
 		s->qtw = gw;
 		s->nD = (uint32_t)nD;
 		*kind = 2;
 	} else {
-		Dn = malloc((nloc + 4 * nD) * sizeof(double));
-		s->dofs = malloc((L + 1) * sizeof(uint64_t));
-		s->dk = malloc((L + 1) * sizeof(uint32_t));
-		if (!Dn || !s->dofs || !s->dk) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
-		size_t off = 0;
-		for (size_t p = 0; p < L; p++) {
-			if (glob[p]) {
-				s->qrow[p] = nrow[p];
-				s->qw[p] = (uint8_t)gw;
-				s->dofs[p] = nloc;
-				s->dk[p] = (uint32_t)nD;
-			} else {
-				const size_t k = (size_t)s->dbase[p + 1] - (size_t)s->dbase[p];
-				memcpy(Dn + off, s->D + 4 * (size_t)s->dbase[p], 4 * k * sizeof(double));
-				s->dofs[p] = off;
-				s->dk[p] = (uint32_t)k;
-				off += 4 * k;
-			}
-		}
-		for (size_t i = 0; i < nD; i++) for (int b = 0; b < 4; b++) Dn[nloc + (size_t)b * nD + i] = Di[4 * i + b];
+		for (size_t p = 0; p < L; p++) if (glob[p]) { s->qrow[p] = nrow[p]; s->qw[p] = (uint8_t)gw; }
 		*kind = 1;
 	}
-	free(Di);
 	free(nrow);
 	free(glob);
 	free(s->dbase); s->dbase = NULL;
-	free(s->D);
 	s->D = Dn;
-	return choice == 2 ? (double)L * Np * gw + 32.0 * (double)nD : hyb_bytes;
+	return choice == 2 ? flat_bytes : hyb_bytes;
 }
 
 /* A small tree straight into Q and a tree-wide D (no per-column tables: on a model of many small
@@ -1517,15 +1642,15 @@ static void ns_small_tree(ns_tree_t *s, const float *buf, void (*transform)(cons
 				memcpy(ns_sm_k + 4 * h, k, 16);
 				ns_sm_h[h] = v;
 			}
-			if (v == 1) NS_SWORD(s, p, ln) |= 1u << (ln & 31);
-			qs[p * Np + ln] = v;
+			qs[p * Np + ln] = v;   /* no S: index 1 is the sentinel */
 		}
 	}
 	const int gw = ns_wof(nD);
-	const size_t qb = L * Np * (size_t)gw;
-	s->qflat = (uint8_t *)ns_alloc(qb > 0 ? qb : 64);   /* zero-filled */
+	const size_t qb = L * Np * (size_t)gw + 4;
+	s->qflat = (uint8_t *)ns_alloc(qb);   /* zero-filled */
 	if (gw == 1) for (size_t i = 0; i < L * Np; i++) s->qflat[i] = (uint8_t)qs[i];
 	else if (gw == 2) for (size_t i = 0; i < L * Np; i++) ((uint16_t *)s->qflat)[i] = (uint16_t)qs[i];
+	else if (gw == 3) for (size_t i = 0; i < L * Np; i++) { s->qflat[3 * i] = (uint8_t)qs[i]; s->qflat[3 * i + 1] = (uint8_t)(qs[i] >> 8); s->qflat[3 * i + 2] = (uint8_t)(qs[i] >> 16); }
 	else memcpy(s->qflat, qs, L * Np * sizeof(uint32_t));
 	s->qtw = gw;
 	s->D = malloc((size_t)nD * 4 * sizeof(double));
@@ -1589,14 +1714,13 @@ int ns_build_streamed_fast(int ntrees, int nthreads,
 		                  && ns_layout_mode() != 1;
 		if (b->t != cur_t && small) {
 			cur_t = b->t;
-			size_t sbytes = NS_SBYTES(s);
-			s->S = (uint8_t *)ns_alloc(sbytes > 0 ? sbytes : 64);
-			memset(s->S, 0, sbytes > 0 ? sbytes : 64);
+			s->S = NULL;
 		} else if (b->t != cur_t) {
 			cur_t = b->t;
+			/* S only while the tree loads (for the group flags); released after ns_finalize */
 			size_t sbytes = NS_SBYTES(s);
-			s->S = (uint8_t *)ns_alloc(sbytes > 0 ? sbytes : 64);
-			st->store_gib += (double)sbytes / G;
+			s->S = (uint8_t *)calloc(sbytes > 0 ? sbytes : 64, 1);
+			if (!s->S) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
 			ns_compact_shapes(s);
 			for (int p = 0; p < s->L; p++) { s->qw[p] = 1; s->qrow[p] = ns_row_alloc((size_t)s->Npad); }
 			free(cols);
@@ -1667,14 +1791,10 @@ int ns_build_streamed_fast(int ntrees, int nthreads,
 				qbytes += ((size_t)s->qw[p] * (size_t)s->Npad + 63) & ~(size_t)63;
 			}
 			s->dbase[s->L] = (uint32_t)nd;
-			s->D = malloc((nd > 0 ? nd : 1) * 4 * sizeof(double));
-			if (!s->D) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
-			s->nD = 0;
-			ns_fw_run(w, nt, ns_fw_finish);
-			ns_set_prunable(s, 4 * nd);
-			ns_set_ubound(s);
 			int kind;
-			st->store_gib += ns_finalize(s, nt, nd, qbytes, &kind) / G;
+			st->store_gib += ns_finalize(s, nt, nd, qbytes, cols, w, &kind) / G;
+			free(s->S);
+			s->S = NULL;
 			if (kind == 2) st->legacy_trees++;
 			else if (kind == 1) st->hybrid_trees++;
 		}
@@ -1736,6 +1856,21 @@ void ns_leaf_sequence(int t, int node, char *seq, int *posr, int start_position,
 static void ns_special(const ns_tree_t *t, int32_t c, size_t t0, int w, double *acc)
 {
 	int s = -2 - c;
+	if (!t->S) {
+		const int col = s < t->L ? s : s - t->L;
+		const double *d; const uint8_t *rb; int wd;
+		ns_colsel(t, col, 0, &d, &rb, &wd);
+		if (s < t->L) {
+			for (int x = 0; x < w; x++) {
+				if (ns_ridx(rb, wd, t0 + (size_t)x) == 1) acc[x] = acc[x] + 0;
+				else acc[x] = acc[x] + ns_log025;
+			}
+		} else {
+			for (int x = 0; x < w; x++)
+				if (ns_ridx(rb, wd, t0 + (size_t)x) == 1) acc[x] = acc[x] + ns_log001;
+		}
+		return;
+	}
 	if (s < t->L) {
 		for (int x = 0; x < w; x++) {
 			size_t n = t0 + (size_t)x;
@@ -1776,6 +1911,8 @@ static void ns_slot_tile_plain##W(const ns_tree_t *t, const ns_slot_t *sl, const
 					if (w_ == 1) {                                                               \
 						const uint8_t *row = rb + t0;                                            \
 						for (int x = 0; x < W; x++) acc[x] = acc[x] + d[(size_t)row[x]];         \
+					} else if (w_ == 3) {                                                        \
+						for (int x = 0; x < W; x++) acc[x] = acc[x] + d[(size_t)ns_get3(rb, t0 + x)]; \
 					} else if (w_ == 2) {                                                        \
 						const uint16_t *row = (const uint16_t *)rb + t0;                         \
 						for (int x = 0; x < W; x++) acc[x] = acc[x] + d[(size_t)row[x]];         \
@@ -1826,6 +1963,7 @@ static void ns_kernel_plain(const ns_tree_t *t, ns_slot_t *const *slots, int nsl
  * each, zero-extended to the same 32-bit gather offsets into the column's own quartets. */
 #define NS_V2_G(i, IDX) a##i = _mm256_add_pd(a##i, _mm256_i32gather_pd(d, (IDX), 8))
 #define NS_V2_ROWP(i) a##i = _mm256_add_pd(a##i, _mm256_i32gather_pd(d, _mm_loadu_si128((const __m128i *)(row + 4 * (i))), 8))
+#define NS_V2_G3(i) NS_V2_G(i, _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(r3_ + 12 * (i))), sh_))
 #define NS_V2_NUC() do {                                                                         \
 	if (NS_IS_COMPACT(t)) {                                                                      \
 		const double *d;                                                                         \
@@ -1857,6 +1995,10 @@ static void ns_kernel_plain(const ns_tree_t *t, ns_slot_t *const *slots, int nsl
 			NS_V2_G(5, _mm_cvtepu16_epi32(_mm_srli_si128(l1_, 8)));                              \
 			NS_V2_G(6, _mm_cvtepu16_epi32(h1_));                                                 \
 			NS_V2_G(7, _mm_cvtepu16_epi32(_mm_srli_si128(h1_, 8)));                              \
+		} else if (w_ == 3) {                                                                    \
+			const uint8_t *r3_ = rb + 3 * t0;                                                    \
+			const __m128i sh_ = _mm_setr_epi8(0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11, -1); \
+			NS_V2_ALL(NS_V2_G3);                                                                 \
 		} else {                                                                                 \
 			const uint32_t *row = (const uint32_t *)rb + t0;                                     \
 			NS_V2_ALL(NS_V2_ROWP);                                                               \
@@ -1999,7 +2141,13 @@ static __thread size_t ns_rcap = 0;
 
 static inline uint32_t ns_sbits32(const ns_tree_t *t, int p, size_t t0)
 {
-	uint32_t v;
+	uint32_t v = 0;
+	if (!t->S) {
+		const double *d; const uint8_t *rb; int w;
+		ns_colsel(t, p, 0, &d, &rb, &w);
+		for (size_t x = 0; x < 32 && t0 + x < (size_t)t->Npad; x++) v |= (uint32_t)(ns_ridx(rb, w, t0 + x) == 1) << x;
+		return v;
+	}
 	v = NS_SWORD(t, p, t0);
 	return v;
 }
