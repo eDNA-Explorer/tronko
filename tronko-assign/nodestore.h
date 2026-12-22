@@ -30,6 +30,7 @@ typedef struct ns_tree {
 	double *D;    /* D[4*q + b] = sigma(n,p) ? log(0.01) : posteriornc[n][p*4+b]; each distinct quartet once */
 	uint32_t nD;  /* quartets in D; 0 is +0.0 (padding lanes), 1 is log(0.01) (sentinel columns) */
 	uint8_t *S;   /* S[p*SW + n/8] bit n%8 = sigma(n,p) = (posteriornc[n][p*4] == 1) */
+	int prunable; /* every double in D is <= 0 and none is NaN: partial sums never increase */
 } ns_tree_t;
 
 extern ns_tree_t *ns_trees;   /* NULL unless ns_build succeeded */
@@ -85,6 +86,8 @@ typedef struct ns_slot {
 	int njob;         /* 0, 1 or 2: the forward mate's job, then the reverse mate's */
 	int32_t code_off[2], ncode[2];
 	int big[2];       /* positions[0] == -1: getscore_Arr returns 9999999999 for every node */
+	int read;         /* index of the slot's read in the block */
+	int seed;         /* first node of the 32-node tile holding the candidate's BWA leaf, or -1 */
 } ns_slot_t;
 
 /* The per-read state that phase C needs, saved in phase A. */
@@ -99,6 +102,7 @@ typedef struct ns_block ns_block_t;
 
 typedef struct ns_counters {
 	long blocks, reads, slots, jobs, rows, kernel_calls, budget_closes;
+	long tiles, tiles_pruned, rows_done, rows_total;   /* exact pruning (TRONKO_NS_PRUNE) */
 } ns_counters_t;
 
 /* Kernel: every slot's jobs, tile by tile. Chosen once, before any placement thread starts. */

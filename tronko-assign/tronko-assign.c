@@ -1952,10 +1952,11 @@ int main(int argc, char **argv){
 				const ns_counters_t *c = ns_block_counters(mstr[i].str->nsblk);
 				nsc.blocks += c->blocks; nsc.reads += c->reads; nsc.slots += c->slots; nsc.jobs += c->jobs;
 				nsc.rows += c->rows; nsc.kernel_calls += c->kernel_calls; nsc.budget_closes += c->budget_closes;
+				nsc.tiles += c->tiles; nsc.tiles_pruned += c->tiles_pruned; nsc.rows_done += c->rows_done; nsc.rows_total += c->rows_total;
 			}
 		}
-		TSV_LOG(tsv_log, "NODESTORE_STATS", "blocks=%ld,reads=%ld,slots=%ld,jobs=%ld,rows=%ld,kernel_calls=%ld,budget_closes=%ld",
-			nsc.blocks, nsc.reads, nsc.slots, nsc.jobs, nsc.rows, nsc.kernel_calls, nsc.budget_closes);
+		TSV_LOG(tsv_log, "NODESTORE_STATS", "blocks=%ld,reads=%ld,slots=%ld,jobs=%ld,rows=%ld,kernel_calls=%ld,budget_closes=%ld,tiles=%ld,tiles_pruned=%ld,tile_rows_done=%ld,tile_rows_total=%ld",
+			nsc.blocks, nsc.reads, nsc.slots, nsc.jobs, nsc.rows, nsc.kernel_calls, nsc.budget_closes, nsc.tiles, nsc.tiles_pruned, nsc.rows_done, nsc.rows_total);
 	}
 	// Free thread result structures
 	if (opt.verbose_level >= 0) {

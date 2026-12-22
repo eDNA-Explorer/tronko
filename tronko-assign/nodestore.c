@@ -305,6 +305,34 @@ static uint32_t ns_quartet(ns_tree_t *s, const double *q)
 	return s->nD - 1;
 }
 
+/* Per-tree layout statistics (TRONKO_NS_STATS=1): distinct quartets per column, and what Q would
+ * take with 8-, 16- or 32-bit indices chosen per column. Diagnostics only; nothing is changed. */
+static void ns_tree_stats(const ns_tree_t *s)
+{
+	static int want = -1;
+	if (want < 0) want = getenv("TRONKO_NS_STATS") && strcmp(getenv("TRONKO_NS_STATS"), "1") == 0;
+	if (!want) return;
+	uint32_t *stamp = calloc((size_t)s->nD + 1, sizeof(uint32_t));
+	if (!stamp) return;
+	long c8 = 0, c16 = 0, c32 = 0, maxd = 0;
+	double qmix = 0, dcol = 0;
+	for (int p = 0; p < s->L; p++) {
+		const uint32_t *row = s->Q + (size_t)p * s->Npad;
+		long d = 0;
+		for (int n = 0; n < s->N; n++) {
+			uint32_t q = row[n];
+			if (stamp[q] != (uint32_t)p + 1) { stamp[q] = (uint32_t)p + 1; d++; }
+		}
+		if (d > maxd) maxd = d;
+		if (d <= 256) { c8++; qmix += s->Npad; } else if (d <= 65536) { c16++; qmix += 2.0 * s->Npad; } else { c32++; qmix += 4.0 * s->Npad; }
+		dcol += 32.0 * d;
+	}
+	free(stamp);
+	const double G = 1024.0 * 1024.0 * 1024.0;
+	fprintf(stderr, "NS_STATS N=%d L=%d nD=%u D_gib=%.4f Q32_gib=%.4f Qmix_gib=%.4f Dcol_gib=%.4f maxcol=%ld cols8=%ld cols16=%ld cols32=%ld prunable=%d\n",
+	        s->N, s->L, s->nD, 32.0 * s->nD / G, 4.0 * s->Npad * s->L / G, qmix / G, dcol / G, maxd, c8, c16, c32, s->prunable);
+}
+
 static void ns_quartets_end(ns_tree_t *s, ns_build_stats_t *st)
 {
 	free(ns_hslot);
@@ -312,6 +340,13 @@ static void ns_quartets_end(ns_tree_t *s, ns_build_stats_t *st)
 	s->D = realloc(s->D, (size_t)s->nD * 4 * sizeof(double));
 	if (!s->D) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
 	st->store_gib += (double)s->nD * 4 * sizeof(double) / (1024.0 * 1024.0 * 1024.0);
+	/* Exact pruning (ns_block_score) needs every value a row can add to be <= 0, so that a partial
+	 * sum is an upper bound of the final one. The constants log(0.01), log(0.25) and 0 are; the
+	 * quartets are checked here, NaN included (a NaN fails v <= 0). */
+	s->prunable = 1;
+	for (size_t i = 0; i < 4 * (size_t)s->nD; i++)
+		if (!(s->D[i] <= 0)) { s->prunable = 0; break; }
+	ns_tree_stats(s);
 }
 
 /* Write Q and S for nodes [n0, n1) of tree t from their per-node arrays. Q and S come zero-filled
@@ -803,6 +838,132 @@ static void ns_kernel_avx512(const ns_tree_t *t, ns_slot_t *const *slots, int ns
 	for (; t0 < Np; t0 += 8)
 		for (int i = 0; i < nslots; i++) ns_slot_tile_plain8(t, slots[i], codes, arena, t0);
 }
+
+/*
+ * Exact pruning on the AVX2 path.
+ *
+ * Every value a row adds is <= 0 when the tree is prunable (ns_quartets_end) and the read has no
+ * 9999999999 job: log(0.01), log(0.25), +0 and quartets checked <= 0. Round-to-nearest addition is
+ * monotone, so a+x <= a for x <= 0: a job's partial sum never increases, and with the forward job
+ * done, slot + partial_R >= slot + s_R. So at any row a lane's value bounds its final value from
+ * above. The reduction (ns_reduce) votes for k when sc[k] >= maximum - Cinterval, and maximum is at
+ * least best, the largest final value of any node of the read computed in full, so
+ * fl(best - Cinterval) <= fl(maximum - Cinterval). A tile whose every lane is below
+ * thr = fl(best - Cinterval) can neither vote nor set maximum: it stops, and its lanes keep that
+ * partial value (still below thr). Every lane that is not pruned receives exactly the original
+ * additions in the original order, so maximum, the votes and every printed value are the same.
+ * best is a value the kernel computed in full for a node of this read, so maximum >= best.
+ */
+#define NS_V2_LT(i) _mm256_cmp_pd(a##i, tv, _CMP_LT_OQ)
+#define NS_V2_LT_OUT(i) _mm256_cmp_pd(_mm256_add_pd(_mm256_load_pd(out + 4 * (i)), a##i), tv, _CMP_LT_OQ)
+#define NS_PRUNE_EVERY 8
+
+/* One slot on one 32-node tile. Returns 1 if the tile was pruned. thr == -inf disables pruning. */
+__attribute__((target("avx2")))
+static int ns_tile_avx2(const ns_tree_t *t, const ns_slot_t *sl, const int32_t *codes, double *arena,
+                        size_t t0, double thr, long *rows_done)
+{
+	const size_t Np = (size_t)t->Npad;
+	const __m256d k01 = _mm256_set1_pd(ns_log001);
+	const __m256d big = _mm256_set1_pd(NS_BIG);
+	const __m256d tv = _mm256_set1_pd(thr);
+	const int check = thr > -INFINITY;
+	double tmp[32] __attribute__((aligned(64)));
+	double *out = arena + sl->out + t0;
+	for (int j = 0; j < sl->njob; j++) {
+		__m256d a0, a1, a2, a3, a4, a5, a6, a7;
+		if (sl->big[j]) {
+			a0 = a1 = a2 = a3 = a4 = a5 = a6 = a7 = big;
+		} else {
+			a0 = a1 = a2 = a3 = a4 = a5 = a6 = a7 = _mm256_setzero_pd();
+			const int32_t *code = codes + sl->code_off[j];
+			const int nc = sl->ncode[j];
+			for (int k = 0; k < nc; k++) {
+				const int32_t c = code[k];
+				if (c >= 0) {
+					const uint32_t *row = t->Q + (size_t)(c >> 2) * Np + t0;
+					const double *d = t->D + (c & 3);
+					NS_V2_ALL(NS_V2_ROW);
+				} else if (c == -1) {
+					NS_V2_ALL(NS_V2_CST);
+				} else {
+					NS_V2_ALL(NS_V2_SPILL);
+					ns_special(t, c, t0, 32, tmp);
+					NS_V2_ALL(NS_V2_FILL);
+				}
+				if (check && (k % NS_PRUNE_EVERY) == NS_PRUNE_EVERY - 1 && k + 1 < nc) {
+					__m256d m;
+					if (j == 0) {
+						m = _mm256_and_pd(_mm256_and_pd(_mm256_and_pd(NS_V2_LT(0), NS_V2_LT(1)), _mm256_and_pd(NS_V2_LT(2), NS_V2_LT(3))),
+						                  _mm256_and_pd(_mm256_and_pd(NS_V2_LT(4), NS_V2_LT(5)), _mm256_and_pd(NS_V2_LT(6), NS_V2_LT(7))));
+					} else {
+						m = _mm256_and_pd(_mm256_and_pd(_mm256_and_pd(NS_V2_LT_OUT(0), NS_V2_LT_OUT(1)), _mm256_and_pd(NS_V2_LT_OUT(2), NS_V2_LT_OUT(3))),
+						                  _mm256_and_pd(_mm256_and_pd(NS_V2_LT_OUT(4), NS_V2_LT_OUT(5)), _mm256_and_pd(NS_V2_LT_OUT(6), NS_V2_LT_OUT(7))));
+					}
+					if (_mm256_movemask_pd(m) == 0xF) {
+						NS_V2_ALL(NS_V2_OUT);
+						*rows_done += k + 1;
+						return 1;
+					}
+				}
+			}
+			*rows_done += nc;
+		}
+		NS_V2_ALL(NS_V2_OUT);
+	}
+	return 0;
+}
+
+static inline void ns_update_best(const ns_tree_t *t, const ns_slot_t *sl, const double *arena, size_t t0, double *best)
+{
+	const double *out = arena + sl->out;
+	size_t end = t0 + 32 < (size_t)t->N ? t0 + 32 : (size_t)t->N;
+	double b = *best;
+	for (size_t n = t0; n < end; n++)
+		if (b < out[n]) b = out[n];
+	*best = b;
+}
+
+/* pass 0: each slot's seed tile (the tile of its BWA leaf), in full. pass 1: every other tile,
+ * pruned against the read's best, then the plain tail. */
+static void ns_kernel_avx2_prune(const ns_tree_t *t, ns_slot_t *const *slots, int nslots,
+                                 const int32_t *codes, double *arena, double *best,
+                                 const unsigned char *rprune, int pass, ns_counters_t *cnt)
+{
+	const size_t Np = (size_t)t->Npad;
+	const size_t full = (Np / 32) * 32;
+	long rows_done = 0, rows_total = 0, tiles = 0, pruned = 0;
+	if (pass == 0) {
+		for (int i = 0; i < nslots; i++) {
+			const ns_slot_t *sl = slots[i];
+			if (sl->seed < 0) continue;
+			ns_tile_avx2(t, sl, codes, arena, (size_t)sl->seed, -INFINITY, &rows_done);
+			for (int j = 0; j < sl->njob; j++) rows_total += sl->big[j] ? 0 : sl->ncode[j];
+			tiles++;
+			if (rprune[sl->read]) ns_update_best(t, sl, arena, (size_t)sl->seed, &best[sl->read]);
+		}
+	} else {
+		for (size_t t0 = 0; t0 < full; t0 += 32) {
+			for (int i = 0; i < nslots; i++) {
+				const ns_slot_t *sl = slots[i];
+				if ((size_t)sl->seed == t0) continue;
+				const int rp = rprune[sl->read];
+				double thr = rp ? best[sl->read] - Cinterval : -INFINITY;
+				int pr = ns_tile_avx2(t, sl, codes, arena, t0, thr, &rows_done);
+				for (int j = 0; j < sl->njob; j++) rows_total += sl->big[j] ? 0 : sl->ncode[j];
+				tiles++;
+				if (pr) pruned++;
+				else if (rp) ns_update_best(t, sl, arena, t0, &best[sl->read]);
+			}
+		}
+		for (size_t t0 = full; t0 < Np; t0 += 8)
+			for (int i = 0; i < nslots; i++) ns_slot_tile_plain8(t, slots[i], codes, arena, t0);
+	}
+	cnt->rows_done += rows_done;
+	cnt->rows_total += rows_total;
+	cnt->tiles += tiles;
+	cnt->tiles_pruned += pruned;
+}
 #endif
 
 const char *ns_select_kernel(const char *name)
@@ -850,6 +1011,8 @@ struct ns_block {
 	ns_read_t *reads;
 	int nreads;
 	ns_counters_t cnt;
+	double *best;               /* per read: the largest exact final score seen so far */
+	unsigned char *rprune;      /* per read: 1 if its slots may be pruned */
 };
 
 static void *ns_xmalloc(size_t bytes)
@@ -877,6 +1040,8 @@ ns_block_t *ns_block_new(int max_reads, size_t budget_bytes)
 	B->slots = ns_xmalloc((size_t)B->cap_slots * sizeof(ns_slot_t));
 	B->order = ns_xmalloc((size_t)B->cap_slots * sizeof(ns_slot_t *));
 	B->reads = ns_xmalloc((size_t)max_reads * sizeof(ns_read_t));
+	B->best = ns_xmalloc((size_t)max_reads * sizeof(double));
+	B->rprune = ns_xmalloc((size_t)max_reads);
 	B->cap_codes = 1 << 16;
 	B->codes = ns_xmalloc(B->cap_codes * sizeof(int32_t));
 	return B;
@@ -890,6 +1055,8 @@ void ns_block_free(ns_block_t *B)
 	free(B->order);
 	free(B->reads);
 	free(B->codes);
+	free(B->best);
+	free(B->rprune);
 	free(B);
 }
 
@@ -943,6 +1110,12 @@ ns_read_t *ns_block_add_read(ns_block_t *B, int lineNumber, int iter, int **leaf
 		sl->out = B->used;
 		sl->tree = t;
 		sl->njob = 0;
+		sl->read = B->nreads - 1;
+		{
+			int leaf = leaf_coordinates[k][1];
+			size_t full = (np / 32) * 32;
+			sl->seed = (leaf >= 0 && (size_t)leaf < full && leaf < ns_trees[t].N) ? (leaf & ~31) : -1;
+		}
 		/* +0.0 in every lane: what nodeScores holds when a read starts */
 		memset(B->arena + B->used, 0, np * sizeof(double));
 		B->used += np;
@@ -1010,12 +1183,44 @@ static int ns_slot_cmp(const void *a, const void *b)
 	return x < y ? -1 : (x > y);
 }
 
+/* TRONKO_NS_PRUNE=0 turns exact pruning off; it is used only with the AVX2 kernel. */
+static int ns_prune_on(void)
+{
+	static int on = -1;
+	if (on < 0) on = !(getenv("TRONKO_NS_PRUNE") && strcmp(getenv("TRONKO_NS_PRUNE"), "0") == 0);
+	return on;
+}
+
 void ns_block_score(ns_block_t *B)
 {
 	int n = 0;
 	for (int i = 0; i < B->nslots; i++)
 		if (B->slots[i].njob > 0) B->order[n++] = &B->slots[i];
 	qsort(B->order, (size_t)n, sizeof(ns_slot_t *), ns_slot_cmp);
+#if defined(__x86_64__)
+	if (ns_kernel == ns_kernel_avx2 && ns_prune_on() && Cinterval >= 0) {
+		/* a read may be pruned only if no slot of it has a 9999999999 job and all its trees are prunable */
+		for (int r = 0; r < B->nreads; r++) { B->rprune[r] = 1; B->best[r] = -INFINITY; }
+		for (int i = 0; i < B->nslots; i++) {
+			const ns_slot_t *sl = &B->slots[i];
+			if (!ns_trees[sl->tree].prunable) B->rprune[sl->read] = 0;
+			for (int j = 0; j < sl->njob; j++)
+				if (sl->big[j]) B->rprune[sl->read] = 0;
+		}
+		for (int pass = 0; pass < 2; pass++) {
+			for (int i = 0; i < n;) {
+				int j = i + 1;
+				while (j < n && B->order[j]->tree == B->order[i]->tree) j++;
+				ns_kernel_avx2_prune(&ns_trees[B->order[i]->tree], B->order + i, j - i, B->codes, B->arena,
+				                     B->best, B->rprune, pass, &B->cnt);
+				if (pass == 1) B->cnt.kernel_calls++;
+				i = j;
+			}
+		}
+		B->cnt.blocks++;
+		return;
+	}
+#endif
 	for (int i = 0; i < n;) {
 		int j = i + 1;
 		while (j < n && B->order[j]->tree == B->order[i]->tree) j++;
