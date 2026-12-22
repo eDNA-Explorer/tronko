@@ -1262,29 +1262,24 @@ void printClusters(int start, int number_of_clusters, Options opt, char** taxono
 	FILE *clusterFile, *clusterTaxFile;
 	char fileName[FASTA_MAXLINE];
 	char *directory = strdup(opt.output_directory);
-	int i, j, k;
-	/* Allocate enough for worst case: all sequences in one cluster. */
-	int allocPerCluster = numToPrint;
-	char*** assignedSeqs = (char ***)malloc(number_of_clusters*sizeof(char **));
-	for (i=0; i<number_of_clusters; i++){
-		assignedSeqs[i] = (char **)malloc(allocPerCluster*sizeof(char *));
-		for(j=0; j<allocPerCluster; j++){
-			assignedSeqs[i][j] = (char *)malloc((fasta_specs[2]+1)*sizeof(char));
-		}
-	}
-	int *clusterSizes = (int *)malloc(number_of_clusters*sizeof(int));
+	int i, k;
+	/* Chain each cluster's sequences by position, last first so each chain runs in
+	 * order. Names used to be copied to a clusters x sequences buffer, then each was
+	 * searched for by strcmp to find its sequence: quadratic in the batch. */
+	int *first = (int *)malloc(number_of_clusters*sizeof(int));
+	int *next = (int *)malloc(numToPrint*sizeof(int));
 	for(i=0; i<number_of_clusters; i++){
-		clusterSizes[i]=0;
+		first[i]=-1;
 	}
-	for(i=0; i<numToPrint; i++){
+	for(i=numToPrint-1; i>=0; i--){
 		int cn = mstr.str->clusterNumber[i];
 		if (cn < 1 || cn > number_of_clusters) {
 			fprintf(stderr, "BUG: clusterNumber[%d]=%d out of range [1,%d], index=%d, numToPrint=%d\n",
 				i, cn, number_of_clusters, mstr.str->index[i], numToPrint);
 			continue;
 		}
-		strcpy(assignedSeqs[cn-1][clusterSizes[cn-1]],readsStruct->name[mstr.str->index[i]]);
-		clusterSizes[cn-1]++;
+		next[i]=first[cn-1];
+		first[cn-1]=i;
 	}
 	for(i=1; i<number_of_clusters; i++){
 		if (opt.slash==0 && opt.default_directory==0){
@@ -1316,22 +1311,13 @@ void printClusters(int start, int number_of_clusters, Options opt, char** taxono
 				}
 			}
 		}*/
-		for(j=0; j<clusterSizes[i-1]; j++){
-			fprintf(clusterFile,">%s\n",assignedSeqs[i-1][j]);
+		for(k=first[i-1]; k!=-1; k=next[k]){
+			fprintf(clusterFile,">%s\n",readsStruct->name[mstr.str->index[k]]);
 			//fprintf(clusterFile,"%s\n",(char *)hashmap_get(&map,assignedSeqs[i-1][j]));
-			for(k=0; k<numToPrint; k++){
-				if ( strcmp(readsStruct->name[mstr.str->index[k]],assignedSeqs[i-1][j])==0 ){
-					break;
-				}
-			}
-			if (k == numToPrint){
-				fprintf(stderr, "Warning: sequence '%s' not found in index, skipping\n", assignedSeqs[i-1][j]);
-				continue;
-			}
 			fprintf(clusterFile,"%s\n",readsStruct->sequence[mstr.str->index[k]]);
 			if (hasTaxFile==1){
 				//fprintf(clusterTaxFile,"%s\t%s\n",assignedSeqs[i-1][j],(char *)hashmap_get(&taxMap,assignedSeqs[i-1][j]));
-				fprintf(clusterTaxFile,"%s\t%s\n",assignedSeqs[i-1][j],readsStruct->taxonomy[mstr.str->index[k]]);
+				fprintf(clusterTaxFile,"%s\t%s\n",readsStruct->name[mstr.str->index[k]],readsStruct->taxonomy[mstr.str->index[k]]);
 			}
 		}
 		fclose(clusterFile);
@@ -1339,77 +1325,28 @@ void printClusters(int start, int number_of_clusters, Options opt, char** taxono
 			fclose(clusterTaxFile);
 		}
 	}
-	free(clusterSizes);
-	for(i=0; i<number_of_clusters; i++){
-		for(j=0; j<allocPerCluster; j++){
-			free(assignedSeqs[i][j]);
-		}
-		free(assignedSeqs[i]);
-	}
-	free(assignedSeqs);
+	free(first);
+	free(next);
 	free(directory);
 }
-void saveCLSTR(int start, int number_of_total_seqs, mystruct mstr, int numToPrint, char*** clstr, int** clstr_lengths, int max_length, int numberToAssign, int* fasta_specs){
-	int i,j,k,l;
-	int index = -1;
-	for(i=MAXNUMBEROFCLUSTERS-1; i>=0; i--){
-		if(clstr[i][0][0]=='\0'){
-			index = i;
-		}
-	}
-	int number_of_clusters=index;
-	int *clusterSizes = (int *)malloc(number_of_clusters*sizeof(int));
-	for(i=0; i<number_of_clusters; i++){
-		clusterSizes[i]=0;
-	}
-	int allocPerCluster2 = numToPrint;
-	char*** assignedSeqs = (char ***)malloc(number_of_clusters*sizeof(char **));
-	for (i=0; i<number_of_clusters; i++){
-		assignedSeqs[i] = (char **)malloc(allocPerCluster2*sizeof(char *));
-		for(j=0; j<allocPerCluster2; j++){
-			assignedSeqs[i][j] = (char *)malloc((fasta_specs[2]+1)*sizeof(char));
+void saveCLSTR(int start, int number_of_total_seqs, mystruct mstr, int numToPrint, char*** clstr, int** clstr_lengths, int number_of_clusters){
+	int i;
+	/* Next free slot of each cluster, found once per call. Every sequence used to walk
+	 * its cluster's whole list, one slot per input sequence, to find it. */
+	int *place = (int *)malloc(number_of_clusters*sizeof(int));
+	for(i=0; i<number_of_clusters-1; i++){
+		place[i]=0;
+		while( place[i]<number_of_total_seqs && clstr_lengths[start-1+i][place[i]]!=-1 ){
+			place[i]++;
 		}
 	}
 	for(i=0; i<numToPrint; i++){
-		strcpy(assignedSeqs[start-1+mstr.str->clusterNumber[i]-1][clusterSizes[start-1+mstr.str->clusterNumber[i]-1]],readsStruct->name[mstr.str->index[i]]);
-		clusterSizes[start-1+mstr.str->clusterNumber[i]-1]++;
+		int c = mstr.str->clusterNumber[i]-1;
+		strcpy(clstr[start-1+c][place[c]],readsStruct->name[mstr.str->index[i]]);
+		clstr_lengths[start-1+c][place[c]]=strlen(readsStruct->sequence[mstr.str->index[i]]);
+		place[c]++;
 	}
-	for(i=0; i<number_of_clusters; i++){
-		for(j=0; j<clusterSizes[i]; j++){
-			for(k=0; k<numToPrint; k++){
-				if ( strcmp(readsStruct->name[mstr.str->index[k]],assignedSeqs[i][j])==0 ){
-					break;
-				}
-			}
-			if (k == numToPrint){
-				fprintf(stderr, "Warning: sequence '%s' not found in index, skipping\n", assignedSeqs[i][j]);
-				continue;
-			}
-			int length = strlen(readsStruct->sequence[mstr.str->index[k]]);
-			//for(l=0; l<max_length; l++){
-			//	if ( sequences[k][l]=='\0' ){
-			//		length=l;
-			//		break;
-			//	}
-			//}
-			int place=-1;
-			for(l=number_of_total_seqs-1; l>=0; l--){
-				if ( clstr[i][l][0]=='\0' ){
-					place = l;
-				}
-			}
-			strcpy(clstr[i][place],readsStruct->name[mstr.str->index[k]]);
-			clstr_lengths[i][place]=length;
-		}
-	}
-	free(clusterSizes);
-	for(i=0; i<number_of_clusters; i++){
-		for(j=0; j<allocPerCluster2; j++){
-			free(assignedSeqs[i][j]);
-		}
-		free(assignedSeqs[i]);
-	}
-	free(assignedSeqs);
+	free(place);
 }
 void printLessThanFour(gzFile fasta_to_assign, int numberOfUnassigned, Options opt, int starting_number_of_clusters, FILE* taxonomy_file, int max_read_name, int max_read_length, int* readsToFind, char** seqsToPrint, char** actualSeqsToPrint){
 	int i;
@@ -5507,6 +5444,7 @@ int main(int argc, char **argv){
 	for(i=0; i<fasta_specs[0]; i++){
 		skipped[i]=0;
 	}
+	int numSavedForLater=0;
 	while (1){
 		for(i=0; i<fasta_specs[0]; i++){
 			skipped[i]=0;
@@ -5566,17 +5504,13 @@ int main(int argc, char **argv){
 				printClusters(starting_number_of_clusters,mstr[i].str->number_of_clusters,opt,taxonomy,mstr[i],mstr[i].numAssigned,taxMap,opt.hasTaxFile,fasta_specs,numberToAssign);
 			}
 			if (opt.clstr_format==1){
-				saveCLSTR(starting_number_of_clusters,fasta_specs[0],mstr[i],mstr[i].numAssigned,clstr,clstr_lengths,fasta_specs[1],numberToAssign,fasta_specs);
+				saveCLSTR(starting_number_of_clusters,fasta_specs[0],mstr[i],mstr[i].numAssigned,clstr,clstr_lengths,mstr[i].str->number_of_clusters);
 			}
 			for( l=0; l<mstr[i].str->numunassigned; l++){
 				if (mstr[i].str->savedForNewClusters[l]==-1){ break; }
-				int place=-1;
-				for( j=fasta_specs[0]-kseqs-1; j>=0; j--){
-					if (sequencesToClusterLater[j] == -1){
-						place=j;
-					}
-				}
-				sequencesToClusterLater[place]=mstr[i].str->savedForNewClusters[l];
+				/* Counted: the next free slot was found by scanning the whole array. */
+				sequencesToClusterLater[numSavedForLater]=mstr[i].str->savedForNewClusters[l];
+				numSavedForLater++;
 			}
 			//for( j=0; j<numberToAssign/opt.numthreads; j++){
 			//	mstr[i].str->clusterNumber[j]=-1;
