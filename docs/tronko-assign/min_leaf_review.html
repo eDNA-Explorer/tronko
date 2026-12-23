@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Min_leaf 500 tronko review</title>
+<meta name="claude:search" content="A chart-led report on tronko tree splitting. It shows how min_leaf 500 was chosen, how rebuilt min_leaf 500 models score against the v2.0.2 tronko models on mock communities, and a sweep of larger caps (1000, 2000, 5000, no cap) with heat tables of F1, change bars, and build time and memory bars. A model evaluation or benchmark summary.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#dff1f7,#06222e);--card:light-dark(#ffffff,#0c3242);--ink:light-dark(#06222e,#e6f4f9);--mut:light-dark(#4d6872,#9bb8c3);--line:light-dark(#b9d9e4,#1d4a5c);--base:light-dark(#9db6bf,#5f8592);--hot:#ff2e7e;--trk:light-dark(#eaf5f9,#0a2a37);--h1:light-dark(#cfe7ef,#123d4e);--h2:light-dark(#9fd0e0,#1b5a70);--h3:light-dark(#5fb2cc,#2a7c96)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1000px;margin:0 auto}
+h1,h2,h3{font-family:"Space Grotesk",system-ui,sans-serif;line-height:1.1;margin:0 0 .35em;text-wrap:balance}
+h1{font-size:clamp(32px,5vw,48px)}h2{font-size:clamp(24px,3.2vw,32px)}h3{font-size:19px}
+p{max-width:66ch;margin:.2em 0 .8em}
+.sub{color:var(--mut)}
+.dark{background:var(--ink);color:var(--bg)}.dark .sub{color:light-dark(#9bc4d2,#335766)}
+.card{background:var(--card);border-radius:14px;padding:22px;margin-top:20px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:28px}
+.how{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:12px;margin-top:14px}
+.how div{border-left:3px solid var(--line);padding-left:12px;font-size:15px}.how b{display:block}
+.row{display:grid;grid-template-columns:9.5em minmax(0,1fr) 3.6em;align-items:center;gap:10px;font-size:15px;margin:7px 0}
+.row label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row.on label,.row.on output{font-weight:600}
+.tr{height:18px;background:var(--trk);border-radius:4px}.br{height:100%;border-radius:4px;background:var(--base)}
+.row.on .br{background:var(--hot)}
+output{font-variant-numeric:tabular-nums;text-align:right}
+.dv{display:grid;grid-template-columns:11em minmax(0,1fr) minmax(0,1fr) 4em;align-items:center;gap:0 10px;font-size:15px;margin:7px 0}
+.dv .l{height:18px;display:flex;justify-content:flex-end;border-right:2px solid var(--ink)}
+.dv .r{height:18px;display:flex}
+.dv i{display:block;height:100%;border-radius:4px}
+.dv .l i{background:var(--base)}.dv .r i{background:var(--hot)}
+.axis{display:grid;grid-template-columns:11em minmax(0,1fr) minmax(0,1fr) 4em;gap:0 10px;font-size:13px;color:var(--mut)}
+.axis span:nth-child(2){text-align:right}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:16px;margin-top:6px}
+.k b{display:block;font:700 clamp(26px,3.6vw,38px)/1 "Space Grotesk",sans-serif}.k small{color:var(--mut);font-size:14px}
+.note{font-size:14px;color:var(--mut);margin-top:12px}
+code{font-size:.92em}
+.scroll{overflow-x:auto}
+table.hm{border-collapse:separate;border-spacing:3px;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
+.hm th{font-weight:600;font-size:13px;color:var(--mut);text-align:center;padding:4px}
+.hm th:first-child,.hm td:first-child{text-align:left;white-space:nowrap;padding-right:8px}
+.hm td{text-align:center;padding:6px 4px;border-radius:5px}
+.hm td.c0{background:var(--trk)}.hm td.c1{background:var(--h1)}.hm td.c2{background:var(--h2)}.hm td.c3{background:var(--h3)}
+.hm td.best{background:var(--hot);color:#fff;font-weight:600}
+.key{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--mut);margin-top:8px;align-items:center}
+.key i{display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:-2px;margin-right:5px}
+.cost{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:20px 32px}
+.cost h3{margin-top:6px}
+.cr{display:grid;grid-template-columns:4.2em minmax(0,1fr) 5.2em;align-items:center;gap:8px;font-size:14px;margin:5px 0}
+.cr output{font-size:13px}
+.cr.nc .br{background:var(--hot)}
+@media(max-width:600px){.row{grid-template-columns:7.5em minmax(0,1fr) 3.4em;font-size:14px}.dv,.axis{grid-template-columns:8.5em minmax(0,1fr) minmax(0,1fr) 3.4em;font-size:13px}table.hm{font-size:13px}}
+</style>
+</head>
+<body>
+
+<header class="band dark">
+ <div class="wrap">
+  <h1>Bigger trees keep helping up to a 5000 cap; no cap adds little and needs about 450 GiB</h1>
+  <p class="sub">min_leaf 500 beat the v2.0.2 tronko models on 7 of 9 mocks. A follow-up sweep of 1000, 2000, 5000 and no cap, on tronko main + min_leaf change, for CO1, ITS1, MiFish and 12SV5.</p>
+ </div>
+</header>
+
+<section class="band" id="selection">
+ <div class="wrap">
+  <h2>1. Why 500</h2>
+  <p>We tested tree-splitting settings on two markers, with the same sequences each time, changing only how trees are split.</p>
+  <div class="how">
+   <div><b>MiFish, Nov 25</b>old split vs min_leaf 100, 300, 1000, 3000, on the MiFish mocks</div>
+   <div><b>vert12S, Dec 16–17</b>current recipe vs min_leaf 100, 500, 1000, on a species hold-out and the Wang mock</div>
+  </div>
+  <div class="card">
+   <h3>MiFish: bigger trees help, 1000 ≈ 3000</h3><p class="sub">Species F1 (reads). Higher is better.</p><div id="c-mf"></div>
+  </div>
+  <div class="card two">
+   <div><h3>vert12S: fewest wrong calls at 500</h3><p class="sub">Hold-out, % of calls wrong. Lower is better.</p><div id="c-wrong"></div></div>
+   <div><h3>vert12S: best mock score at 500</h3><p class="sub">Wang mock, species F1. Higher is better.</p><div id="c-wang"></div></div>
+  </div>
+  <p class="note">MiFish pointed to 1000, but on vert12S real projects 1000 left 48.5% of reads at "Eukaryota" only, so 500 was compared and chosen on Dec 17.</p>
+ </div>
+</section>
+
+<section class="band" id="results" style="background:var(--card)">
+ <div class="wrap">
+  <h2>2. Rebuilt with 500: better or worse than v2.0.2?</h2>
+  <p>Four markers rebuilt from the same rcrux v5.2.0 input and clustering as their v2.0.2 model. What changed: v2.0.2 splits trees by sum-of-pairs score (threshold 0.1) and was built with the tronko v2.0.2 release; the rebuilds use tronko main + min_leaf change, which caps tree size. All models were scored with the same tronko-assign.</p>
+  <div class="figs">
+   <div class="k"><b>CO1</b><small>337,150 → 17,002 trees</small></div>
+   <div class="k"><b>ITS1</b><small>47,782 → 2,346 trees</small></div>
+   <div class="k"><b>MiFish</b><small>20,280 → 1,096 trees</small></div>
+   <div class="k"><b>12SV5</b><small>3,699 → 195 trees</small></div>
+  </div>
+
+  <div class="card" style="background:var(--bg)">
+   <h3>Change in species F1, per mock community</h3>
+   <div class="axis"><span></span><span>← worse</span><span>better →</span><span></span></div>
+   <div id="c-sp"></div>
+  </div>
+  <div class="card" style="background:var(--bg)">
+   <h3>Change in genus F1</h3>
+   <div class="axis"><span></span><span>← worse</span><span>better →</span><span></span></div>
+   <div id="c-ge"></div>
+  </div>
+  <p class="note">The cost: slightly more unassigned ASVs (for example CO1 0.09% → 0.15%) and a little more memory (CO1 22 → 24 GB). Nothing is published yet.</p>
+ </div>
+</section>
+
+<section class="band" id="sweep">
+ <div class="wrap">
+  <h2>3. Raising the cap: 1000, 2000, 5000, no cap</h2>
+  <p>Same input and clustering as the 500 builds; only <code>--min-leaf</code> changed. The cap is the largest tree tronko-build keeps: any tree over it is split again. No cap keeps each AncestralClust cluster whole.</p>
+
+  <div class="card">
+   <h3>Species F1 per mock</h3>
+   <p class="sub">Shaded by rank within each row; the best model in each row is pink.</p>
+   <div class="scroll"><table class="hm" id="h-sp"></table></div>
+   <div class="key"><span><i style="background:var(--hot)"></i>best in row</span><span><i style="background:var(--h3)"></i>2nd</span><span><i style="background:var(--h2)"></i>3rd</span><span><i style="background:var(--h1)"></i>4th</span><span><i style="background:var(--trk)"></i>5th–6th</span></div>
+  </div>
+  <div class="card">
+   <h3>Genus F1 per mock</h3>
+   <div class="scroll"><table class="hm" id="h-ge"></table></div>
+  </div>
+
+  <div class="card two">
+   <div>
+    <h3>5000 vs 500</h3><p class="sub">Species F1 change. Better on 6 of 9.</p>
+    <div class="axis"><span></span><span>← worse</span><span>better →</span><span></span></div>
+    <div id="d-5k"></div>
+   </div>
+   <div>
+    <h3>No cap vs 5000</h3><p class="sub">Species F1 change. Better on 2 of 9, worse on 6.</p>
+    <div class="axis"><span></span><span>← worse</span><span>better →</span><span></span></div>
+    <div id="d-nc"></div>
+   </div>
+  </div>
+  <p class="note">Most differences are a few calls on one mock: CO1 Leray has 64 species, so ±4 species moves F1 by about .02. ITS1 F1 stays near .02 at every cap because of 12,000–16,000 false species on the Winand mock.</p>
+ </div>
+</section>
+
+<section class="band" id="cost" style="background:var(--card)">
+ <div class="wrap">
+  <h2>4. What bigger trees cost</h2>
+  <p>Bigger caps build trees faster but need much more memory. With no cap, ITS1 and CO1 needed 430–446 GiB and only fit on the r3.xl (961 GB); ITS1 no cap ran out of memory twice on a 245 GB m3.2xl.</p>
+  <div class="cost" id="costs"></div>
+  <p class="note">Peak memory is the largest single process (<code>/usr/bin/time -v</code>, GiB). Time is tree-building (step 4) plus finishing (step 5: FASTA, BWA index, model conversion, gzip); clustering was reused from the 500 builds, so it is left out. Jobs and threads differ: CO1 1000–5000 ran 8 tree jobs, CO1 no cap 1; ITS1 1000–5000 ran 3, no cap 2; MiFish no cap 4. CO1 5000's step 4 excludes a 3 h 11 min pause for disk space. CO1 500 build time was not logged.</p>
+
+  <div class="card" style="background:var(--bg)">
+   <h3>Mock run time and memory (tronko-assign)</h3>
+   <div class="scroll"><table class="hm" id="h-mock"></table></div>
+  </div>
+
+  <div class="card" style="background:var(--bg)">
+   <h3>Tree shape</h3>
+   <p class="sub">Number of trees, median and largest tree (sequences), and species whose sequences sit in more than one tree.</p>
+   <div class="scroll"><table class="hm" id="h-tree"></table></div>
+  </div>
+ </div>
+</section>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const bars=(id,rows,max,dp)=>{$(id).innerHTML=rows.map(([n,v,on])=>`<div class="row${on?' on':''}"><label>${n}</label><div class="tr"><div class="br" style="width:${v/max*100}%"></div></div><output>${dp?v.toFixed(dp)+'%':v.toFixed(3).replace(/^0/,'')}</output></div>`).join('')};
+bars('c-mf',[['old split',.593],['min_leaf 1000',.651,1],['min_leaf 3000',.646]],.7);
+bars('c-wrong',[['current recipe',3.21],['min_leaf 100',1.52],['min_leaf 500',1.35,1],['min_leaf 1000',1.86]],3.4,2);
+bars('c-wang',[['current recipe',.491],['min_leaf 100',.491],['min_leaf 500',.500,1],['min_leaf 1000',.473]],.55);
+
+const f3=x=>x.toFixed(3).replace(/^0/,'');
+const sg=d=>(d>0?'+':d<0?'−':'±')+f3(Math.abs(d));
+const dvRows=(rows,max)=>rows.map(([n,d])=>{const w=Math.abs(d)/max*100;return `<div class="dv"><span>${n}</span><div class="l">${d<0?`<i style="width:${w}%"></i>`:''}</div><div class="r">${d>0?`<i style="width:${w}%"></i>`:''}</div><output>${sg(d)}</output></div>`}).join('');
+
+/* section 2: published vs 500 */
+const M=[['CO1 Leray',.656,.677,.735,.750],['ITS1 Winand',.019,.023,.062,.072],['MiFish Wang',.628,.650,.836,.826],['MiFish Wang UNOISE3',.682,.690,.884,.882],['MiFish Hilario JQ',.426,.545,.468,.585],['MiFish Hilario SF',.487,.456,.629,.629],['MiFish Hilario SF+JQ',.652,.667,.784,.800],['12SV5 Hänfling',.214,.275,.369,.418],['12SV5 Wang',.572,.523,.766,.779]];
+$('c-sp').innerHTML=dvRows(M.map(m=>[m[0],m[2]-m[1]]),.12);
+$('c-ge').innerHTML=dvRows(M.map(m=>[m[0],m[4]-m[3]]),.12);
+
+/* section 3: sweep. columns: published, 500, 1000, 2000, 5000, no cap */
+const C=['v2.0.2','500','1000','2000','5000','No cap'];
+const SP=[['CO1 Leray',[.656,.677,.677,.677,.688,.667]],['ITS1 Winand',[.019,.023,.024,.023,.025,.026]],['MiFish Wang',[.628,.650,.638,.685,.697,.685]],['MiFish Wang UNOISE3',[.682,.690,.690,.713,.727,.727]],['MiFish Hilario JQ',[.426,.545,.509,.491,.509,.492]],['MiFish Hilario SF',[.487,.456,.462,.468,.474,.468]],['MiFish Hilario SF+JQ',[.652,.667,.637,.682,.659,.652]],['12SV5 Hänfling',[.214,.275,.248,.289,.258,.307]],['12SV5 Wang',[.572,.523,.544,.531,.568,.562]]];
+const GE=[['CO1 Leray',[.735,.750,.776,.776,.766,.818]],['ITS1 Winand',[.062,.072,.071,.066,.071,.068]],['MiFish Wang',[.836,.826,.832,.865,.882,.865]],['MiFish Wang UNOISE3',[.884,.882,.903,.891,.903,.903]],['MiFish Hilario JQ',[.468,.585,.564,.524,.564,.533]],['MiFish Hilario SF',[.629,.629,.647,.667,.688,.688]],['MiFish Hilario SF+JQ',[.784,.800,.773,.817,.806,.773]],['12SV5 Hänfling',[.369,.418,.401,.417,.430,.464]],['12SV5 Wang',[.766,.779,.794,.822,.799,.777]]];
+const heat=(id,rows)=>{$(id).innerHTML=`<thead><tr><th>Mock</th>${C.map(c=>`<th>${c}</th>`).join('')}</tr></thead><tbody>`+rows.map(([n,v])=>{const u=[...new Set(v)].sort((a,b)=>b-a);return `<tr><td>${n}</td>${v.map(x=>{const r=u.indexOf(x);return `<td class="${r==0?'best':(['','c3','c2','c1'][r]||'c0')}">${f3(x)}</td>`}).join('')}</tr>`}).join('')+'</tbody>'};
+heat('h-sp',SP);heat('h-ge',GE);
+$('d-5k').innerHTML=dvRows(SP.map(([n,v])=>[n,+(v[4]-v[1]).toFixed(3)]),.06);
+$('d-nc').innerHTML=dvRows(SP.map(([n,v])=>[n,+(v[5]-v[4]).toFixed(3)]),.06);
+
+/* section 4: build cost. [cap, peak GiB, step4+5 hours] */
+const B=[['CO1',[['1000',63.1,(19242+17329)/3600],['2000',76.6,(17472+17664)/3600],['5000',116.8,(26310-11460+18281)/3600],['No cap',430.4,(8162+29860)/3600]]],
+['ITS1',[['500',18.9,(14828+2705)/3600],['1000',36.9,(14055+3449)/3600],['2000',84.5,(13097+4601)/3600],['5000',148.7,(11538+6316)/3600],['No cap',445.6,(9438+8618)/3600]]],
+['MiFish',[['500',10.2,(11516+934)/3600],['1000',16.7,(10230+1073)/3600],['2000',22.1,(9672+1312)/3600],['5000',31.0,(6889+1873)/3600],['No cap',62.1,(1356+3058)/3600]]],
+['12SV5',[['500',1.4,(669+71)/3600],['1000',1.5,(574+75)/3600],['2000',1.8,(517+84)/3600],['5000',2.3,(406+104)/3600],['No cap',4.9,(232+200)/3600]]]];
+const hm=h=>h<1?Math.round(h*60)+' min':Math.floor(h)+' h '+String(Math.round((h%1)*60)).padStart(2,'0');
+const cr=(rows,i,fmt)=>{const mx=Math.max(...rows.map(r=>r[i]));return rows.map(r=>`<div class="cr${r[0]=='No cap'?' nc':''}"><label>${r[0]}</label><div class="tr"><div class="br" style="width:${r[i]/mx*100}%"></div></div><output>${fmt(r[i])}</output></div>`).join('')};
+$('costs').innerHTML=B.map(([m,rows])=>`<div><h3>${m}</h3><p class="sub" style="margin:0">Peak memory</p>${cr(rows,1,v=>v.toFixed(1)+' GiB')}<p class="sub" style="margin:8px 0 0">Tree-building + finishing</p>${cr(rows,2,hm)}</div>`).join('');
+
+/* mock run cost: [mock, [time, GiB] per published,500,1000,2000,5000,nocap] */
+const MK=[['CO1 Leray',['2:54','21.7'],['3:18','23.7'],['3:07','23.5'],['3:25','23.7'],['3:50','24.4'],['7:55','36.0']],['ITS1 Winand',['4:54','2.9'],['5:57','4.9'],['8:29','6.0'],['13:15','7.8'],['23:05','11.5'],['1:28:47','30.6']],['MiFish Wang',['0:35','1.2'],['0:31','1.4'],['0:40','1.6'],['0:59','1.9'],['1:48','2.6'],['3:02','5.1']]];
+$('h-mock').innerHTML=`<thead><tr><th>Mock (time · GiB)</th>${C.map(c=>`<th>${c}</th>`).join('')}</tr></thead><tbody>`+MK.map(([n,...v])=>`<tr><td>${n}</td>${v.map((x,i)=>`<td class="c0">${x[0]} · ${x[1]}</td>`).join('')}</tr>`).join('')+'</tbody>';
+
+/* tree shape: [marker, [trees, median, max, split] per column] */
+const T=[['CO1',[337150,12,92,197623],[17002,247,500,181273],[8496,497,1000,180707],[4290,981,2000,180196],[1802,2396,4996,179771],[280,1808,217307,177986]],['ITS1',[47782,11,106,33844],[2346,241,500,29352],[1176,489,1000,28806],[580,1001,1999,28586],[238,2440,4932,28190],[62,4471,43170,27558]],['MiFish',[20280,13,162,8837],[1096,253,500,7053],[574,473,996,6713],[284,994,1991,6339],[120,2293,4994,5891],[46,3855,36296,5131]],['12SV5',[3699,12,60,2031],[195,239,484,1356],[99,459,998,1264],[53,905,1921,1179],[23,2219,4396,1031],[9,136,20143,926]]];
+const n=x=>x.toLocaleString('en-US');
+$('h-tree').innerHTML=`<thead><tr><th>Marker</th>${C.map(c=>`<th>${c}</th>`).join('')}</tr></thead><tbody>`+T.map(([m,...v])=>`<tr><td>${m}</td>${v.map(x=>`<td class="c0">${n(x[0])} trees<br><small>median ${n(x[1])} · max ${n(x[2])}<br>${n(x[3])} split</small></td>`).join('')}</tr>`).join('')+'</tbody>';
+}
+</script>
+</body>
+</html>
