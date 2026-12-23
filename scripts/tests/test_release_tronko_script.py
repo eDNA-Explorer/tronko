@@ -194,12 +194,12 @@ def test_one_cluster_build_is_published_with_its_settings(env):
     assert params["tronko_code_version"] == code
     assert params["build"] == {"pipeline": "stand-in", "tree_tool": "veryfasttree"}
     assert params["config_files"] == ["scripts/tronko_build.conf"]
-    assert params["settings"]["PARTITION"] == "sum_of_pairs"
-    assert params["settings"]["SP_THRESHOLD"] == "0.1"
+    assert params["settings"]["PARTITION"] == "min_leaf"
+    assert params["settings"]["MIN_LEAF"] == "5000"
     assert params["settings"]["CLUSTER_CUTOFF"] == "25000"
     args = build_args(env)
     assert args[args.index("-T") + 1] == "2"
-    assert args[args.index("-s") + 1] == "0.1" and "-L" in args and "--min-leaf" not in args
+    assert args[args.index("--min-leaf") + 1] == "5000" and "-L" in args and "-s" not in args
     assert args[args.index("--tree-tool") + 1] == "veryfasttree"
     assert "-J" not in args  # no cap: Step 2's thread shares decide
     # The build cannot read the tier from a fetched copy's path, so it is told.
@@ -258,6 +258,15 @@ def test_settings_become_build_arguments(env):
     assert args[args.index("--tree-args") + 1] == "-gamma -fastexp 2"
     assert args[args.index("-J") + 1] == "4"
 
+
+
+def test_sp_threshold_gives_the_sum_of_pairs_split_back(env):
+    result = run(env, "--sp-threshold", "0.1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    params = published(env)["build_params"]
+    assert (params["settings"]["PARTITION"], params["settings"]["SP_THRESHOLD"]) == ("sum_of_pairs", "0.1")
+    args = build_args(env)
+    assert args[args.index("-s") + 1] == "0.1" and "-L" in args and "--min-leaf" not in args
 
 def test_a_build_that_loses_sequences_is_not_published(env, monkeypatch):
     monkeypatch.setenv("DROP_LAST", "1")
