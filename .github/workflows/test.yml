@@ -29,7 +29,6 @@ jobs:
           zlib1g-dev \
           libzstd-dev \
           lcov \
-          valgrind \
           fasttree
         # tronko-build runs the tool as "FastTree"; the package installs "fasttree"
         sudo ln -sf "$(command -v fasttree)" /usr/local/bin/FastTree
@@ -166,9 +165,7 @@ jobs:
         sudo apt-get install -y \
           build-essential \
           zlib1g-dev \
-          libzstd-dev \
-          valgrind \
-          lcov
+          libzstd-dev
     
     - name: Setup Unity testing framework
       run: |
@@ -218,8 +215,8 @@ jobs:
           git clone https://github.com/ThrowTheSwitch/Unity.git unity
         fi
 
-    # The image is built on the runner's own Ubuntu 24.04, where the other jobs run the full
-    # suites, so this job checks only that the Dockerfile builds binaries that work.
+    # The only job on Ubuntu 24.04, the base of the release image (the runners are newer), so
+    # it runs the tronko-assign suite against the binaries the image built.
     - uses: docker/setup-buildx-action@v3
 
     - name: Build Docker image
@@ -231,9 +228,10 @@ jobs:
         cache-from: type=gha
         cache-to: type=gha
 
-    - name: Smoke test the image's binaries
+    - name: Test the image's binaries
       run: |
         docker run --rm tronko:test bash -c "
+          make -C /app/tronko-assign/tests test &&
           cd /app/tests &&
           make -f Makefile.simple smoke &&
           make -f Makefile.simple test_simple_workflows && ./test_simple_workflows
