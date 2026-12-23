@@ -9,6 +9,11 @@ on:
     branches: ["**"]
     paths-ignore: ["databases/**"]
 
+# A new push to a pull request or branch replaces the run in progress; runs on main all finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   build:
     runs-on: ubuntu-24.04

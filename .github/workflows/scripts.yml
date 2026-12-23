@@ -8,6 +8,11 @@ on:
     branches: [ main ]
     paths: [ "scripts/**", "ops/release/**", "build-tronko-db.sh", "tronko-build/**", ".github/workflows/scripts.yml", ".github/actions/**" ]
 
+# A new push to a pull request or branch replaces the run in progress; runs on main all finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   scripts-tests:
     runs-on: ubuntu-latest

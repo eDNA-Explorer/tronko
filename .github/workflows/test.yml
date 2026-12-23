@@ -9,6 +9,11 @@ on:
     branches: [ main, experimental, high-perf, 'pr2/**' ]
     paths-ignore: [ "databases/**" ]
 
+# A new push to a pull request or branch replaces the run in progress; runs on main all finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   unit-tests:
     runs-on: ubuntu-latest
@@ -89,7 +94,6 @@ jobs:
 
   integration-tests:
     runs-on: ubuntu-latest
-    needs: unit-tests
     
     steps:
     - uses: actions/checkout@v4
@@ -152,7 +156,6 @@ jobs:
   
   comprehensive-tests:
     runs-on: ubuntu-latest
-    needs: unit-tests
     
     steps:
     - uses: actions/checkout@v4
@@ -215,26 +218,25 @@ jobs:
           git clone https://github.com/ThrowTheSwitch/Unity.git unity
         fi
 
+    # The image is built on the runner's own Ubuntu 24.04, where the other jobs run the full
+    # suites, so this job checks only that the Dockerfile builds binaries that work.
+    - uses: docker/setup-buildx-action@v3
+
     - name: Build Docker image
-      run: docker build -t tronko:test .
-    
-    - name: Run Docker-based tests
+      uses: docker/build-push-action@v6
+      with:
+        context: .
+        load: true
+        tags: tronko:test
+        cache-from: type=gha
+        cache-to: type=gha
+
+    - name: Smoke test the image's binaries
       run: |
-        docker run --rm -v $PWD:/workspace tronko:test bash -c "
-          echo '=== Building in Docker ===' &&
-          cd /workspace/tronko-build && make clean && make &&
-          cd /workspace/tronko-assign && make clean && make &&
-          echo '=== Building BWA-MEM3 in Docker (clang 19) ===' &&
-          make bwa-mem3 &&
-          echo '=== Running the tronko-assign tests in Docker ===' &&
-          make -C /workspace/tronko-assign/tests test &&
-          echo '=== Running unit tests in Docker ===' &&
-          cd /workspace/tests && make -f Makefile.simple smoke &&
-          echo '=== Running integration tests in Docker ===' &&
-          make -f Makefile.simple test_simple_workflows && ./test_simple_workflows &&
-          echo '=== Running functional tests in Docker ===' &&
-          cd /workspace && chmod +x test_with_example_data.sh && 
-          timeout 300 ./test_with_example_data.sh || echo 'Docker tests completed'
+        docker run --rm tronko:test bash -c "
+          cd /app/tests &&
+          make -f Makefile.simple smoke &&
+          make -f Makefile.simple test_simple_workflows && ./test_simple_workflows
         "
 
   performance-tests:

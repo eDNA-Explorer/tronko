@@ -20,14 +20,16 @@ RUN apt-get update && apt-get install -y \
     cmake \
     && rm -rf /var/lib/apt/lists/*
 
-# Set working directory
-WORKDIR /app
+# Build the BWA-MEM3 tronko-assign runs (pinned v0.14.0, built with clang 19) before copying the
+# source, so this layer is rebuilt only when its build script changes
+WORKDIR /app/tronko-assign
+COPY tronko-assign/scripts/build_bwa_mem3.sh scripts/
+RUN bash scripts/build_bwa_mem3.sh build/bwa-mem3
 
 # Copy source code
 COPY . /app/
 
-# Build tronko-assign and the BWA-MEM3 it runs (pinned v0.14.0, built with clang 19)
-WORKDIR /app/tronko-assign
+# Build tronko-assign and put the BWA-MEM3 built above beside it
 RUN make clean && make && make bwa-mem3
 
 # Build tronko-build
