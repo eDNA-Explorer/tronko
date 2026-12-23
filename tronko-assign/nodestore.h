@@ -25,11 +25,37 @@ typedef struct ns_tree {
 	int N;        /* nodes, 2*numspecArr[t]-1 */
 	int Npad;     /* N rounded up to a multiple of 8; lanes N..Npad-1 hold +0.0 */
 	int L;        /* alignment columns, numbaseArr[t] */
-	int SW;       /* bytes per sentinel row, Npad/8 */
+	int SW;       /* Npad/8 (unused: S is stored tile by tile, see NS_SWORD in nodestore.c) */
 	uint32_t *Q;  /* Q[p*Npad + n] = index into D of node n's quartet at column p */
 	double *D;    /* D[4*q + b] = sigma(n,p) ? log(0.01) : posteriornc[n][p*4+b]; each distinct quartet once */
 	uint32_t nD;  /* quartets in D; 0 is +0.0 (padding lanes), 1 is log(0.01) (sentinel columns) */
-	uint8_t *S;   /* S[p*SW + n/8] bit n%8 = sigma(n,p) = (posteriornc[n][p*4] == 1) */
+	uint8_t *S;   /* sigma(n,p) = (posteriornc[n][p*4] == 1), 32 lanes per word, tile by tile (NS_SWORD) */
+	int prunable; /* every double in D is <= 0 and none is NaN: partial sums never increase */
+	/* Compact layout (TRONKO_NS_COMPACT, default on); Q is then NULL. Column p has its own
+	 * quartets, stored base by base: entry i of base b is D[4*dbase[p] + b*k + i] with
+	 * k = dbase[p+1] - dbase[p]; i = 0 is the +0.0 quartet and i = 1 the sentinel's log(0.01).
+	 * The Npad lane indices i of column p are qw[p] bytes each (1, 2 or 4) at qrow[p] (64-byte
+	 * aligned). Every (n, p) reads back the same four doubles as from Q and D.
+	 * Node order (TRONKO_NS_PERM, default on): node n sits in lane pos[n], the pre-order of the
+	 * tree from its root, so that a 32-lane tile is a piece of one subtree; node_at is the
+	 * inverse. NULL: lane n is node n. */
+	int32_t *pos, *node_at;
+	double *umax;     /* compact only: umax[4p+b] = max(log(0.01), largest base-b double of column p), or NULL */
+	double vmax;      /* largest magnitude of any value a row can add (finite when umax is set) */
+	uint8_t *G;       /* with umax: G[g*L + p] for the 256 lanes of group g: bit 0 every real lane is a
+	                   * sentinel at column p, bit 1 none is */
+	uint8_t **qrow;
+	uint8_t *qw;
+	uint32_t *dbase;  /* while building: column p's quartets are entries dbase[p]..dbase[p+1]-1 */
+	/* the compact layout, as the kernels read it. Per column (qrow set): row qrow[p] of qw[p]-byte
+	 * indices into a base-by-base table, entry i of base b at D[dofs[p] + b*dk[p] + i]; a column's
+	 * table is its own or the tree-wide one (TRONKO_NS_LAYOUT). Flat (qflat set): one block of
+	 * qtw-byte indices, column p's row at qflat + p*Npad*qtw, into the tree-wide table, entry i of
+	 * base b at D[b*nD + i]. Entry 0 is the +0.0 quartet, entry 1 the sentinel's log(0.01). */
+	uint64_t *dofs;
+	uint32_t *dk;
+	uint8_t *qflat;
+	int qtw;
 } ns_tree_t;
 
 extern ns_tree_t *ns_trees;   /* NULL unless ns_build succeeded */
@@ -46,6 +72,8 @@ typedef struct ns_build_stats {
 	const char *kernel;     /* kernel chosen for scoring */
 	int rounds;             /* relayout rounds (groups of trees transposed together) */
 	int trims;              /* malloc_trim calls */
+	int legacy_trees;       /* fast load: flat trees (one tree-wide table; TRONKO_NS_LAYOUT) */
+	int hybrid_trees;       /* fast load: trees with some columns on the tree-wide table */
 	double store_gib;       /* bytes of Q, D and S */
 	double freed_gib;       /* bytes of per-node arrays released */
 	int maps;               /* mmap regions holding the store (256 MiB slabs and large trees) */
@@ -71,6 +99,14 @@ int ns_build(int ntrees, int nthreads, int keep_old, int check, ns_build_stats_t
  * fails ns_build's checks. */
 int ns_build_streamed(int ntrees, int nthreads, int check, int (*load_nodes)(int t, int n0, int n1),
                       void (*tree_loaded)(int t), ns_build_stats_t *st);
+/* ns_build_streamed from the raw float posteriors (read_floats), without per-node arrays, on
+ * nthreads threads; transform(raw, out) is store_PPs_node's arithmetic on four values and
+ * store_node(t, n) is store_PPs_node itself (for the constants check). Not used with check. */
+int ns_build_streamed_fast(int ntrees, int nthreads,
+                           int (*read_floats)(int t, int n0, int n1, float *buf),
+                           void (*store_node)(int t, int n),
+                           void (*transform)(const float *raw, double *out),
+                           void (*tree_loaded)(int t), ns_build_stats_t *st);
 void ns_free_store(int ntrees);
 
 /* getSequenceInNodeWithoutNs from the store: the sentinel from S, the arg-max from T. */
@@ -85,6 +121,8 @@ typedef struct ns_slot {
 	int njob;         /* 0, 1 or 2: the forward mate's job, then the reverse mate's */
 	int32_t code_off[2], ncode[2];
 	int big[2];       /* positions[0] == -1: getscore_Arr returns 9999999999 for every node */
+	int read;         /* index of the slot's read in the block */
+	int seed;         /* first node of the 32-node tile holding the candidate's BWA leaf, or -1 */
 } ns_slot_t;
 
 /* The per-read state that phase C needs, saved in phase A. */
@@ -99,6 +137,8 @@ typedef struct ns_block ns_block_t;
 
 typedef struct ns_counters {
 	long blocks, reads, slots, jobs, rows, kernel_calls, budget_closes;
+	long tiles, tiles_pruned, rows_done, rows_total;   /* exact pruning (TRONKO_NS_PRUNE) */
+	long tiles_instant, groups_pruned;                 /* pruned before any row: by the tile's or its group's bound */
 } ns_counters_t;
 
 /* Kernel: every slot's jobs, tile by tile. Chosen once, before any placement thread starts. */

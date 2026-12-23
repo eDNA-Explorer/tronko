@@ -43,6 +43,7 @@ int readReferenceBinaryZstd(const char *filename, int *name_specs);
 // read in file order, node range by node range, and the file is closed with closePosteriors.
 int posteriorsDeferred(void);
 int readPosteriorNodes(int t, int n0, int n1);
+int readPosteriorFloats(int t, int n0, int n1, float *buf);
 int readAllPosteriors(int numberOfTrees);
 void logTreeLoaded(int t);
 void closePosteriors(int numberOfTrees);

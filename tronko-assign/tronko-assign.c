@@ -170,6 +170,31 @@ void store_PPs_Arr(int numberOfRoots, double c){
 }
 /* ns_build_streamed's loader: nodes [n0, n1) of tree t as store_PPs_Arr leaves them. */
 static double g_score_constant;
+/* store_PPs_node's arithmetic on the four stored floats of one quartet, for ns_build_streamed_fast:
+ * the float widened to double as readPosteriorNodes does, then the same statements, compiled with
+ * the same fp-contract setting. */
+#if defined(__x86_64__) || defined(__i386__)
+__attribute__((optimize("fp-contract=off")))
+#endif
+static void transform_quartet(const float *raw, double *out){
+	double c = g_score_constant;
+	int l;
+	for (l=0; l<4; l++){
+		double x = (double)raw[l];
+		if ( x == -1 ){
+			out[l]=1;
+		}else{
+			double d = 1-c;
+			double e = c/3;
+			double f = d * x;
+			double g = e * (1-x);
+			out[l] = log( (f + g) );
+		}
+	}
+}
+static void store_scored_node(int t, int n){
+	store_PPs_node(t, n, g_score_constant);
+}
 static int load_scored_nodes(int t, int n0, int n1){
 	if (readPosteriorNodes(t, n0, n1) != 0) return -1;
 	for (int n = n0; n < n1; n++) store_PPs_node(t, n, g_score_constant);
@@ -311,7 +336,89 @@ int getKeysCount(int whichRoot, int node, int* minNodes, int matching_nodes, int
 	}
 	return matching_nodes;
 }
+/*
+ * LCA_of_nodes without the whole-tree walk. getKeysCount visits the tree in post-order from the
+ * root (up[0]'s subtree, then up[1]'s, then the node; a node is internal only if both children
+ * are not -1), counting the entries of minNodes in each subtree, and ancestors[0] is the first
+ * node whose count is numMinNodes: the deepest node whose subtree holds every entry, i.e. the
+ * lowest common ancestor of the set. For a tree reached once from its root in which every node
+ * has zero or two children (checked once per tree, lca_build), that is the LCA computed here from
+ * parent links: the path of minNodes[0] to the root is marked, every other entry walks up to the
+ * first marked node, and the shallowest such meeting point is the answer. Anything else (another
+ * root, an entry outside the tree, no entries) keeps the original walk.
+ */
+static int **lca_parent = NULL;   /* per regular tree: parent of each node, -1 at the root; NULL otherwise */
+static int **lca_depth = NULL;
+static int lca_ntrees = 0, lca_maxN = 0;
+static __thread int *lca_mark = NULL, *lca_hit = NULL, *lca_walk = NULL;
+static __thread unsigned lca_gen = 0;
+
+static void lca_build(int ntrees){
+	if (getenv("TRONKO_FAST_LCA") && strcmp(getenv("TRONKO_FAST_LCA"), "0") == 0) return;
+	lca_parent = calloc((size_t)ntrees, sizeof(int *));
+	lca_depth = calloc((size_t)ntrees, sizeof(int *));
+	if (!lca_parent || !lca_depth) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
+	lca_ntrees = ntrees;
+	for (int t = 0; t < ntrees; t++){
+		int N = 2 * numspecArr[t] - 1, root = rootArr[t];
+		if (N < 1 || root < 0 || root >= N) continue;
+		int *par = malloc((size_t)N * sizeof(int)), *dep = malloc((size_t)N * sizeof(int));
+		int *stack = malloc(((size_t)N + 2) * sizeof(int));
+		unsigned char *seen = calloc((size_t)N, 1);
+		if (!par || !dep || !stack || !seen) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
+		int ok = 1, sp = 0;
+		long visits = 0;
+		par[root] = -1; dep[root] = 0; stack[sp++] = root;
+		while (sp > 0 && ok){
+			int node = stack[--sp];
+			if (seen[node] || ++visits > N) { ok = 0; break; }
+			seen[node] = 1;
+			int c0 = treeArr[t][node].up[0], c1 = treeArr[t][node].up[1];
+			if (c0 == -1 && c1 == -1) continue;
+			if (c0 < 0 || c1 < 0 || c0 >= N || c1 >= N || sp + 2 > N + 1) { ok = 0; break; }
+			par[c0] = node; par[c1] = node;
+			dep[c0] = dep[node] + 1; dep[c1] = dep[node] + 1;
+			stack[sp++] = c1; stack[sp++] = c0;
+		}
+		for (int n = 0; ok && n < N; n++) if (!seen[n]) ok = 0;
+		free(stack); free(seen);
+		if (!ok) { free(par); free(dep); continue; }
+		lca_parent[t] = par; lca_depth[t] = dep;
+		if (N > lca_maxN) lca_maxN = N;
+	}
+}
+
+static int lca_fast(int t, int root_node, const int *minNodes, int k){
+	if (lca_parent == NULL || t < 0 || t >= lca_ntrees || lca_parent[t] == NULL) return -2;
+	if (root_node != rootArr[t] || k < 1) return -2;
+	const int N = 2 * numspecArr[t] - 1;
+	for (int i = 0; i < k; i++) if (minNodes[i] < 0 || minNodes[i] >= N) return -2;
+	if (lca_mark == NULL){
+		lca_mark = calloc((size_t)lca_maxN, sizeof(int));
+		lca_hit = malloc((size_t)lca_maxN * sizeof(int));
+		lca_walk = malloc((size_t)lca_maxN * sizeof(int));
+		if (!lca_mark || !lca_hit || !lca_walk) { fprintf(stderr, "tronko-assign: out of memory\n"); exit(1); }
+	}
+	if (++lca_gen == 0){ memset(lca_mark, 0, (size_t)lca_maxN * sizeof(int)); lca_gen = 1; }
+	const int *par = lca_parent[t], *dep = lca_depth[t];
+	const int g = (int)lca_gen;
+	for (int x = minNodes[0]; x != -1; x = par[x]) { lca_mark[x] = g; lca_hit[x] = x; }
+	int best = minNodes[0];
+	for (int i = 1; i < k; i++){
+		int x = minNodes[i], nw = 0;
+		while (lca_mark[x] != g) { lca_walk[nw++] = x; x = par[x]; }
+		int h = lca_hit[x];
+		for (int w = 0; w < nw; w++) { lca_mark[lca_walk[w]] = g; lca_hit[lca_walk[w]] = h; }
+		if (dep[h] < dep[best]) best = h;
+	}
+	return best;
+}
+
 int LCA_of_nodes(int whichRoot, int root_node, int* minNodes, int numMinNodes){
+	{
+		int f = lca_fast(whichRoot, root_node, minNodes, numMinNodes);
+		if (f != -2) return f;
+	}
 	int* ancestors = (int*)malloc((2*numspecArr[whichRoot]-1)*sizeof(int));
 	int i;
 	for(i=0; i<2*numspecArr[whichRoot]-1; i++){
@@ -1240,7 +1347,13 @@ int main(int argc, char **argv){
 			if (getenv("TRONKO_NS_STREAM_MB") && atoi(getenv("TRONKO_NS_STREAM_MB")) > 0){
 				ns_stream_bytes = (size_t)atoi(getenv("TRONKO_NS_STREAM_MB")) << 20;
 			}
-			ns_streamed = ns_build_streamed(numberOfTrees, opt.number_of_cores, ns_check, load_scored_nodes, logTreeLoaded, &nst);
+			/* the fast loader builds the compact layout directly (TRONKO_NS_COMPACT=0 keeps the other) */
+			if (!ns_check && !(getenv("TRONKO_NS_FAST_LOAD") && strcmp(getenv("TRONKO_NS_FAST_LOAD"), "0") == 0)
+			    && !(getenv("TRONKO_NS_COMPACT") && strcmp(getenv("TRONKO_NS_COMPACT"), "0") == 0)){
+				ns_streamed = ns_build_streamed_fast(numberOfTrees, opt.number_of_cores, readPosteriorFloats, store_scored_node, transform_quartet, logTreeLoaded, &nst);
+			}else{
+				ns_streamed = ns_build_streamed(numberOfTrees, opt.number_of_cores, ns_check, load_scored_nodes, logTreeLoaded, &nst);
+			}
 		}
 		if (!ns_streamed && readAllPosteriors(numberOfTrees) != 0){
 			printf("Error: Failed to load posteriors from reference file: %s. Exiting...\n", opt.reference_file);
@@ -1307,6 +1420,7 @@ int main(int argc, char **argv){
 	maxNumBase = specs[1];
 	free(specs);
 	Cinterval = opt.cinterval;
+	lca_build(numberOfTrees);
 	/* Node-innermost store and blocked scoring (nodestore.c), for the production options only.
 	 * TRONKO_NODESTORE=0 keeps the legacy path; TRONKO_NS_KERNEL=plain|avx2|avx512 forces a kernel;
 	 * TRONKO_NS_STREAM_MB sizes the batches of nodes read from a zstd reference into the store;
@@ -1326,8 +1440,8 @@ int main(int argc, char **argv){
 		}
 		TSV_LOG_SIMPLE(tsv_log, "RELAYOUT_START");
 		if (ns_streamed || ns_build(numberOfTrees, opt.number_of_cores, 0, ns_check, &nst)){
-			TSV_LOG(tsv_log, "RELAYOUT_DONE", "trees=%d,kernel=%s,store_gib=%.3f,freed_gib=%.3f,rounds=%d,maps=%d,trims=%d,t_transpose=%.2f,t_free=%.2f,t_trim=%.2f,block_reads=%d,block_mb=%zu",
-				numberOfTrees, kernel_name, nst.store_gib, nst.freed_gib, nst.rounds, nst.maps, nst.trims, nst.t_transpose, nst.t_free, nst.t_trim, g_ns_block_reads, g_ns_block_bytes >> 20);
+			TSV_LOG(tsv_log, "RELAYOUT_DONE", "trees=%d,kernel=%s,store_gib=%.3f,freed_gib=%.3f,rounds=%d,maps=%d,trims=%d,t_transpose=%.2f,t_free=%.2f,t_trim=%.2f,block_reads=%d,block_mb=%zu,flat_trees=%d,hybrid_trees=%d",
+				numberOfTrees, kernel_name, nst.store_gib, nst.freed_gib, nst.rounds, nst.maps, nst.trims, nst.t_transpose, nst.t_free, nst.t_trim, g_ns_block_reads, g_ns_block_bytes >> 20, nst.legacy_trees, nst.hybrid_trees);
 			if (opt.verbose_level >= 0){
 				LOG_INFO("Node store built: %d trees, %.3f GiB, kernel %s, %d rounds", numberOfTrees, nst.store_gib, kernel_name, nst.rounds);
 			}
@@ -1952,10 +2066,12 @@ int main(int argc, char **argv){
 				const ns_counters_t *c = ns_block_counters(mstr[i].str->nsblk);
 				nsc.blocks += c->blocks; nsc.reads += c->reads; nsc.slots += c->slots; nsc.jobs += c->jobs;
 				nsc.rows += c->rows; nsc.kernel_calls += c->kernel_calls; nsc.budget_closes += c->budget_closes;
+				nsc.tiles += c->tiles; nsc.tiles_pruned += c->tiles_pruned; nsc.rows_done += c->rows_done; nsc.rows_total += c->rows_total;
+				nsc.tiles_instant += c->tiles_instant; nsc.groups_pruned += c->groups_pruned;
 			}
 		}
-		TSV_LOG(tsv_log, "NODESTORE_STATS", "blocks=%ld,reads=%ld,slots=%ld,jobs=%ld,rows=%ld,kernel_calls=%ld,budget_closes=%ld",
-			nsc.blocks, nsc.reads, nsc.slots, nsc.jobs, nsc.rows, nsc.kernel_calls, nsc.budget_closes);
+		TSV_LOG(tsv_log, "NODESTORE_STATS", "blocks=%ld,reads=%ld,slots=%ld,jobs=%ld,rows=%ld,kernel_calls=%ld,budget_closes=%ld,tiles=%ld,tiles_pruned=%ld,tile_rows_done=%ld,tile_rows_total=%ld,tiles_instant=%ld,groups_pruned=%ld",
+			nsc.blocks, nsc.reads, nsc.slots, nsc.jobs, nsc.rows, nsc.kernel_calls, nsc.budget_closes, nsc.tiles, nsc.tiles_pruned, nsc.rows_done, nsc.rows_total, nsc.tiles_instant, nsc.groups_pruned);
 	}
 	// Free thread result structures
 	if (opt.verbose_level >= 0) {
@@ -1993,7 +2109,7 @@ int main(int argc, char **argv){
 		for(j=0; j<2*numspecArr[i]-1; j++){
 			free(treeArr[i][j].posteriornc);  /* Single free per node (1D array) */
 		}
-		for(j=numspecArr[i]-1; j<(2*numspecArr[i]-1); j++){
+		for(j=numspecArr[i]-1; j<(2*numspecArr[i]-1) && !g_compact_strings; j++){
 			free(treeArr[i][j].name);
 		}
 		free(treeArr[i]);
@@ -2008,6 +2124,15 @@ int main(int argc, char **argv){
 	}
 	
 	// Free taxonomyArr - 4-dimensional array [trees][species][taxonomy_levels][taxonomy_names]
+	if (taxonomyArr && g_compact_strings) {
+		for(i=0; i<numberOfTrees; i++){
+			if (numspecArr[i] > 0) free(taxonomyArr[i][0]);   /* the block of pointers */
+			free(taxonomyArr[i]);
+		}
+		free(taxonomyArr);
+		taxonomyArr = NULL;
+		str_arena_free();
+	}
 	if (taxonomyArr) {
 		for(i=0; i<numberOfTrees; i++){
 			if (taxonomyArr[i]) {

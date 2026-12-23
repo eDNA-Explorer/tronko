@@ -60,7 +60,7 @@ from pathlib import Path
 import yaml
 from lineage_taxids import TAXDUMP_FILES, TAXONOMY_RANKS, lineage_taxids_name, write_lineage_taxids
 from rcrux_number import rcrux_number, release_version
-from settings_id import settings_id
+from settings_id import NOT_THE_MODEL, settings_id
 
 SCHEMA_VERSION = "1.0"
 DEFAULT_RCRUX_REPO = "https://github.com/eDNA-Explorer/rcrux-py"
@@ -702,6 +702,31 @@ def release_report(metadata: dict, build_dir: Path, build_log: Path, previous: d
     def change(now, before):
         return "" if before is None else f" | {before:,} | {now - before:+,}"
 
+    def split_line(s: dict) -> str:
+        if s.get("PARTITION") == "min_leaf":
+            return f"by leaf count, at most {s.get('MIN_LEAF', '?')} sequences per tree (`PARTITION=min_leaf`)"
+        if s.get("PARTITION") == "sum_of_pairs":
+            return f"by sum-of-pairs score at {s.get('SP_THRESHOLD', '?')} (`PARTITION=sum_of_pairs`)"
+        return "not recorded"
+
+    def model_settings(s: dict) -> dict:
+        return {k: v for k, v in s.items() if not f"{k}=".startswith(NOT_THE_MODEL)}
+
+    # The previous release's settings beside these: a recipe change (tronko_build.conf) is
+    # not an override, so "changed from the recipe" alone would not show it.
+    since = []
+    if previous:
+        old_settings = previous.get("build_params", {}).get("settings", {})
+        before, now = model_settings(old_settings), model_settings(settings)
+        changed = [
+            f"`{k}` {before.get(k, 'unset')} → {now.get(k, 'unset')}"
+            for k in sorted(set(before) | set(now))
+            if before.get(k) != now.get(k)
+        ]
+        since.append(f"- settings changed since {previous['tronko_version']}: {', '.join(changed) or 'none'}")
+        if split_line(old_settings) != split_line(settings):
+            since.append(f"- {previous['tronko_version']} split trees {split_line(old_settings)}")
+
     old = previous or {}
     old_build = old.get("build_params", {}).get("build", {})
     was = f" | {old['tronko_version']} | change" if previous else ""
@@ -718,6 +743,8 @@ def release_report(metadata: dict, build_dir: Path, build_log: Path, previous: d
         f"- tronko commit: `{metadata['tronko_sha'][:12]}`",
         f"- settings changed from the recipe: "
         f"{', '.join(o.removeprefix('set:') for o in metadata['build_params'].get('overrides', [])) or 'none'}",
+        f"- trees split {split_line(settings)}",
+        *since,
         f"- {build.get('threads', '?')} threads, {build.get('total_build_time_seconds', '?')} s "
         f"({build.get('tronko_build_time_seconds', '?')} s in tronko-build)",
         "",

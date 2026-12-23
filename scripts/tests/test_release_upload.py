@@ -12,6 +12,7 @@ import datetime
 import functools
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -418,7 +419,7 @@ def test_launch_refuses_an_unregistered_rcrux_version(tmp_path, key_file):
 def test_launch_numbers_the_release_by_the_images_registry(tmp_path, key_file):
     """main may register an rcrux version the --ref image does not: publish would refuse it after the build."""
     numbers = tmp_path / "rcrux_number.py"
-    numbers.write_text((REPO / "scripts" / "rcrux_number.py").read_text().replace('"5.1": 1, "5.2": 2', ""))
+    numbers.write_text(re.sub(r'"5\.[12]": \d+, ', "", (REPO / "scripts" / "rcrux_number.py").read_text()))
     assert '"5.2"' not in numbers.read_text()
     result, user_data = launch(
         tmp_path, key_file, "--rcrux-tag", f"{MARKER}_v5.2.1", env={"IMAGE_NUMBERS": str(numbers)}

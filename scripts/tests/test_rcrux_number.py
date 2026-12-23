@@ -10,13 +10,18 @@ import pytest
 import rcrux_number as rn
 
 M = "CO1_Test"
-FIRST, SECOND, THIRD = f"{M}_v5.0.1", f"{M}_v5.1.1", f"{M}_v5.2.1"
+FIRST, SECOND, THIRD, FOURTH = f"{M}_v5.0.1", f"{M}_v5.1.1", f"{M}_v5.2.1", f"{M}_v5.3.0"
 
 
 def test_the_registered_rcrux_versions_have_their_numbers():
     assert rn.rcrux_number(M, FIRST) == ("5.0", 0)
     assert rn.rcrux_number(M, SECOND) == ("5.1", 1)
     assert rn.rcrux_number(M, THIRD) == ("5.2", 2)
+    assert rn.rcrux_number(M, FOURTH) == ("5.3", 3)
+
+
+def test_tronko_2_1_on_rcrux_5_3_is_v2_1_3():
+    assert rn.release_version("2.1", rn.rcrux_number(M, FOURTH)[1], None, M, FOURTH) == "v2.1.3"
 
 
 def test_the_patch_digit_is_ignored():

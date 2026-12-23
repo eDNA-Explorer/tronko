@@ -1,4 +1,5 @@
 #include "allocatetreememory.h"
+#include <string.h>
 
 void allocatetreememory_for_nucleotide_Arr(int numberOfTrees){
 	int i, j;
@@ -9,6 +10,92 @@ void allocatetreememory_for_nucleotide_Arr(int numberOfTrees){
 		}
 	}
 }
+/* Compact strings (set by the .trkb zstd reader): taxonomy strings interned, node names at their
+ * length, both in one arena; the strings are only read after loading. */
+int g_compact_strings = 0;
+static char *g_arena = NULL;
+static size_t g_arena_left = 0;
+static char **g_arena_chunks = NULL;
+static size_t g_arena_nchunks = 0, g_arena_capchunks = 0;
+static char **g_intern = NULL;
+static size_t g_intern_cap = 0, g_intern_n = 0;
+static char g_empty[1] = { 0 };
+
+char *str_arena_copy(const char *s, size_t n)
+{
+	if (n == 0) return g_empty;
+	if (n + 1 > g_arena_left) {
+		size_t sz = n + 1 > (1u << 20) ? n + 1 : (1u << 20);
+		if (g_arena_nchunks == g_arena_capchunks) {
+			g_arena_capchunks = g_arena_capchunks ? 2 * g_arena_capchunks : 64;
+			g_arena_chunks = realloc(g_arena_chunks, g_arena_capchunks * sizeof(char *));
+			if (!g_arena_chunks) { fprintf(stderr, "Out of memory!\n"); exit(1); }
+		}
+		g_arena = malloc(sz);
+		if (!g_arena) { fprintf(stderr, "Out of memory!\n"); exit(1); }
+		g_arena_chunks[g_arena_nchunks++] = g_arena;
+		g_arena_left = sz;
+	}
+	char *p = g_arena;
+	memcpy(p, s, n);
+	p[n] = 0;
+	g_arena += n + 1;
+	g_arena_left -= n + 1;
+	return p;
+}
+
+static size_t str_hash(const char *s, size_t n)
+{
+	size_t h = 1469598103934665603ULL;
+	for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
+	return h;
+}
+
+char *str_intern(const char *s)
+{
+	const size_t n = strlen(s);
+	if (n == 0) return g_empty;
+	if (2 * (g_intern_n + 1) > g_intern_cap) {
+		size_t nc = g_intern_cap ? 2 * g_intern_cap : 4096;
+		char **nt = calloc(nc, sizeof(char *));
+		if (!nt) { fprintf(stderr, "Out of memory!\n"); exit(1); }
+		for (size_t i = 0; i < g_intern_cap; i++) {
+			if (!g_intern[i]) continue;
+			size_t h = str_hash(g_intern[i], strlen(g_intern[i])) & (nc - 1);
+			while (nt[h]) h = (h + 1) & (nc - 1);
+			nt[h] = g_intern[i];
+		}
+		free(g_intern);
+		g_intern = nt;
+		g_intern_cap = nc;
+	}
+	size_t h = str_hash(s, n) & (g_intern_cap - 1);
+	for (; g_intern[h]; h = (h + 1) & (g_intern_cap - 1))
+		if (strcmp(g_intern[h], s) == 0) return g_intern[h];
+	g_intern[h] = str_arena_copy(s, n);
+	g_intern_n++;
+	return g_intern[h];
+}
+
+/* after loading: the intern table is not needed any more */
+void str_intern_done(void)
+{
+	free(g_intern);
+	g_intern = NULL;
+	g_intern_cap = g_intern_n = 0;
+}
+
+void str_arena_free(void)
+{
+	str_intern_done();
+	for (size_t i = 0; i < g_arena_nchunks; i++) free(g_arena_chunks[i]);
+	free(g_arena_chunks);
+	g_arena_chunks = NULL;
+	g_arena_nchunks = g_arena_capchunks = 0;
+	g_arena = NULL;
+	g_arena_left = 0;
+}
+
 void allocateTreeArrMemory(int whichPartition, int max_nodename, int with_posteriors){
 	int i,j;
 	treeArr[whichPartition]=malloc((numspecArr[whichPartition]*2-1)*(sizeof(struct node)));
@@ -20,7 +107,9 @@ void allocateTreeArrMemory(int whichPartition, int max_nodename, int with_poster
 		/* Single allocation: numbase positions * 4 nucleotides (calloc zeros memory) */
 		treeArr[whichPartition][i].posteriornc = with_posteriors ? (type_of_PP*)calloc(numbaseArr[whichPartition] * 4, sizeof(type_of_PP)) : NULL;
 	}
-	for(i=numspecArr[whichPartition]-1; i<(numspecArr[whichPartition]*2-1); i++){
+	for(i=numspecArr[whichPartition]-1; i<(numspecArr[whichPartition]*2-1) && g_compact_strings; i++)
+		treeArr[whichPartition][i].name = g_empty;   /* set by the reader if the node has a name */
+	for(i=numspecArr[whichPartition]-1; i<(numspecArr[whichPartition]*2-1) && !g_compact_strings; i++){
 		treeArr[whichPartition][i].name = (char *)malloc(max_nodename*sizeof(char));
 		for(j=0; j<max_nodename; j++){
 			treeArr[whichPartition][i].name[j]='\0';
@@ -39,6 +128,19 @@ void *calloc_check(size_t nmemb, size_t size){
 		exit(1);
 	}
 	return ptr;
+}
+/* g_compact_strings: the pointers only, one block of 7 per tree; the reader interns the strings */
+void allocateMemoryForTaxArrCompact(int whichPartitions){
+	taxonomyArr = (char ****)calloc_check(whichPartitions,sizeof(char ***));
+	for(int k=0;k<whichPartitions;k++){
+		taxonomyArr[k] = (char ***)calloc_check(numspecArr[k] > 0 ? numspecArr[k] : 1, sizeof(char **));
+		char **blk = (char **)calloc_check((size_t)(numspecArr[k] > 0 ? numspecArr[k] : 1) * 7, sizeof(char *));
+		for(int i=0; i<numspecArr[k]; i++){
+			taxonomyArr[k][i] = blk + 7 * (size_t)i;
+			for (int j = 0; j < 7; j++) taxonomyArr[k][i][j] = g_empty;
+		}
+		if (numspecArr[k] <= 0) free(blk);
+	}
 }
 void allocateMemoryForTaxArr(int whichPartitions, int max_tax_name_len){
 	int phylogenyLevels = 7;

@@ -108,7 +108,7 @@ The defaults are our standard recipe, in `scripts/tronko_build.conf`:
 | `CLUSTER_CUTOFF` | 25000 (cluster with AncestralClust above this many sequences) |
 | `ANCESTRALCLUST_BIN_SIZE`, `ANCESTRALCLUST_MIN_DESCENDANTS` | 10000, 75 |
 | `TREE_TOOL` | `veryfasttree` (or `fasttree`, `raxml`) |
-| `PARTITION`, `SP_THRESHOLD`, `MIN_LEAF` | `sum_of_pairs`, 0.1, 500 |
+| `PARTITION`, `SP_THRESHOLD`, `MIN_LEAF` | `min_leaf`, 0.1, 5000 (trees of at most 5000 sequences; `--sp-threshold 0.1` gives the sum-of-pairs split of 2.0) |
 | `SP_FORMULA` | `legacy` (or `corrected`) |
 | `CLUSTER_JOBS` | empty: no cap on clusters aligned at once (threads are shared by cluster size) |
 | `TRONKO_BUILD_JOBS` | one per 8 threads (8 on 64 CPUs) |

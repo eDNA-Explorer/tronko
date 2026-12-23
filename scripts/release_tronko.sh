@@ -29,7 +29,7 @@
 #   scripts/release_tronko.sh --marker CO1_BF3_BR2 --rcrux-tag CO1_BF3_BR2_v1.1.0 \
 #       --tronko-checkout ~/tronko-release [--work DIR] [--steps fetch,build,publish] \
 #       [--config FILE]... [--set KEY=VALUE]... [--threads N] \
-#       [--sp-threshold 0.1 | --min-leaf 500] [--cluster-cutoff N] \
+#       [--min-leaf 5000 | --sp-threshold 0.1] [--cluster-cutoff N] \
 #       [--tronko-version v1.2.1] [--replace] [--push] [--resume]
 #       [--print-config]
 #

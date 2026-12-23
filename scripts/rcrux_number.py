@@ -23,7 +23,7 @@ import sys
 
 # The last number of every tronko version, by the rcrux code version it was built from.
 # Register a new rcrux version here, with the next number, before its first tronko build.
-RCRUX_NUMBERS = {"5.0": 0, "5.1": 1, "5.2": 2}
+RCRUX_NUMBERS = {"5.0": 0, "5.1": 1, "5.2": 2, "5.3": 3}
 
 
 def rcrux_number(marker: str, rcrux_tag: str) -> tuple[str, int]:

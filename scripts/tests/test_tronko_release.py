@@ -591,6 +591,30 @@ def test_release_report_leads_with_failed_checks(tmp_path):
     assert "| sequences | 2 | 10 | -8 |" in report
 
 
+def test_release_report_shows_the_split_and_a_recipe_change_since_the_previous_release(tmp_path):
+    build = write_build(tmp_path / "build")
+    log = tmp_path / "build.log"
+    log.write_text("")
+    previous = _report_metadata(tmp_path) | {"tronko_version": "v2.0.2"}
+    previous["build_params"] = previous["build_params"] | {
+        "settings": {"PARTITION": "sum_of_pairs", "SP_THRESHOLD": "0.1", "MIN_LEAF": "500", "THREADS": "64"}
+    }
+    now = _report_metadata(tmp_path)
+    now["build_params"] = now["build_params"] | {
+        "overrides": [],
+        "settings": {"PARTITION": "min_leaf", "SP_THRESHOLD": "0.1", "MIN_LEAF": "5000", "THREADS": "32"},
+    }
+    report = tr.release_report(now, build, log, previous)
+    # the recipe changed, so nothing was overridden, yet the change is shown
+    assert "- settings changed from the recipe: none" in report
+    assert "- trees split by leaf count, at most 5000 sequences per tree (`PARTITION=min_leaf`)" in report
+    assert "- settings changed since v2.0.2: `MIN_LEAF` 500 → 5000, `PARTITION` sum_of_pairs → min_leaf" in report
+    assert "- v2.0.2 split trees by sum-of-pairs score at 0.1 (`PARTITION=sum_of_pairs`)" in report
+    assert "`THREADS`" not in report  # not the model's
+    same = tr.release_report(now, build, log, now | {"tronko_version": "v2.1.3"})
+    assert "- settings changed since v2.1.3: none" in same and "split trees by sum-of-pairs" not in same
+    assert "settings changed since" not in tr.release_report(now, build, log, None)
+
 def test_publish_puts_the_report_in_the_commit_the_pr_is_made_from(tmp_path, rcrux_repo):
     inputs, checkout, log, build = _publish_ready(tmp_path, rcrux_repo)
     tr.publish(MARKER, build, inputs, log, write_params(tmp_path), None, checkout)

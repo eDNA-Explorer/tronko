@@ -250,7 +250,8 @@ static void compare_block(ns_block_t *B, read_t *reads, int ntrees, int **va, in
 		for (int k = 0; k < rd->leaf_iter; k++) {
 			const double *got = ns_read_scores(B, r, k);
 			int N = 2 * numspecArr[rd->coords[k][0]] - 1;
-			for (int x = 0; x < N; x++) if (!same_double(got[x], rd->legacy[k][x])) bad++;
+			const ns_tree_t *st_ = &ns_trees[rd->coords[k][0]];   /* scores are in lane order (TRONKO_NS_PERM) */
+			for (int x = 0; x < N; x++) if (!same_double(got[st_->pos ? st_->pos[x] : x], rd->legacy[k][x])) bad++;
 		}
 		CHECK(bad == 0, "%s: read %d: %ld node scores differ from the legacy loop", what, r->lineNumber, bad);
 		/* the reduction */
@@ -489,8 +490,9 @@ static void test_reduce_edges(void)
 	double *s0 = (double *)ns_read_scores(B, r, 0), *s1 = (double *)ns_read_scores(B, r, 1);
 	for (int x = 0; x < 9; x++) CHECK(s0[x] == 0.0 && !signbit(s0[x]), "slot without jobs is not +0.0");
 	for (int x = 0; x < 7; x++) CHECK(s1[x] == 0.0 && !signbit(s1[x]), "slot without jobs is not +0.0");
-	memcpy(s0, v0, sizeof v0);
-	memcpy(s1, v1, sizeof v1);
+	/* node x of tree t sits in lane pos[x] (TRONKO_NS_PERM) */
+	for (int x = 0; x < 9; x++) s0[ns_trees[0].pos ? ns_trees[0].pos[x] : x] = v0[x];
+	for (int x = 0; x < 7; x++) s1[ns_trees[1].pos ? ns_trees[1].pos[x] : x] = v1[x];
 	int **va = alloc_votes(ntrees), **vb = alloc_votes(ntrees);
 	double ma[3], mb[3];
 	legacy_reduce(&rd, va, ma);
