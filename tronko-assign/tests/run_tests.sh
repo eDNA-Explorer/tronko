@@ -18,26 +18,39 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
-fail=0
+# test_bwamem3.sh runs alone, first: it checks which indexes are staged in shared memory, which
+# the other tests change. The rest run at the same time (each in its own scratch directory),
+# and each one's output is printed whole, in the order below, when it ends. Together they stage
+# about 180 MB of indexes in /dev/shm, more than a container's default 64 MB (docker run --shm-size=1g).
+OUT=$(mktemp -d "${TMPDIR:-/tmp}/tronko-run-tests.XXXXXX")
+trap 'rm -rf "$OUT"' EXIT
+names=()
 run() {
-	local name=$1 rc
+	local n=${#names[@]}
+	names+=("$1")
 	shift
-	"$@"
-	rc=$?
-	case $rc in
-	0) echo "== $name: PASS" ;;
-	77) echo "== $name: SKIP" ;;
-	*) echo "== $name: FAIL (exit $rc)"; fail=1 ;;
-	esac
+	{ "$@"; echo $? > "$OUT/$n.rc"; } > "$OUT/$n.log" 2>&1 &
 }
+run integration/test_bwamem3.sh bash "$HERE/integration/test_bwamem3.sh"
+wait
 run unit/test_nodestore "$HERE/unit/test_nodestore"
 run tests/integration/test_assignment_production_parity.sh bash "$ROOT/tests/integration/test_assignment_production_parity.sh"
 run integration/test_multibatch_parity.sh bash "$HERE/integration/test_multibatch_parity.sh"
 run integration/test_multitree_parity.sh bash "$HERE/integration/test_multitree_parity.sh"
 run integration/test_gap_fixtures.sh bash "$HERE/integration/test_gap_fixtures.sh"
-run integration/test_bwamem3.sh bash "$HERE/integration/test_bwamem3.sh"
 run integration/test_pinned_aligner.sh bash "$HERE/integration/test_pinned_aligner.sh"
 run integration/test_nodestore_paths.sh bash "$HERE/integration/test_nodestore_paths.sh"
 run integration/test_path_options.sh bash "$HERE/integration/test_path_options.sh"
 run integration/test_slot_cap.sh bash "$HERE/integration/test_slot_cap.sh"
+wait
+fail=0
+for i in "${!names[@]}"; do
+	cat "$OUT/$i.log"
+	rc=$(< "$OUT/$i.rc")
+	case $rc in
+	0) echo "== ${names[i]}: PASS" ;;
+	77) echo "== ${names[i]}: SKIP" ;;
+	*) echo "== ${names[i]}: FAIL (exit $rc)"; fail=1 ;;
+	esac
+done
 exit $fail

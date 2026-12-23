@@ -230,7 +230,8 @@ jobs:
 
     - name: Test the image's binaries
       run: |
-        docker run --rm tronko:test bash -c "
+        # --shm-size: the suite's tests run at the same time and stage about 180 MB of indexes
+        docker run --rm --shm-size=1g tronko:test bash -c "
           make -C /app/tronko-assign/tests test &&
           cd /app/tests &&
           make -f Makefile.simple smoke &&

@@ -23,11 +23,11 @@ NW_DATA = data/nw_fixture_alignments.txt.gz
 NW_RANDOM = 200000
 NW_RANDOM_SAN = 20000
 
+# test_nw_fill takes 20 s on one core, so it runs beside the integration tests
 test: test_vote_tally test_nw_fill test_sam_parse
 	./test_vote_tally
 	./test_sam_parse
-	./test_nw_fill $(NW_DATA) $(NW_RANDOM)
-	$(MAKE) -C .. test
+	./test_nw_fill $(NW_DATA) $(NW_RANDOM) & $(MAKE) -C .. test; rc=$$?; wait $$! && exit $$rc
 
 test-san: test_vote_tally_san test_nw_fill_san test_sam_parse_san
 	ASAN_OPTIONS=detect_leaks=1 ./test_vote_tally_san
