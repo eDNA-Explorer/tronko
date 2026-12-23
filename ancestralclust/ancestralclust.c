@@ -5507,7 +5507,7 @@ int main(int argc, char **argv){
 				saveCLSTR(starting_number_of_clusters,fasta_specs[0],mstr[i],mstr[i].numAssigned,clstr,clstr_lengths,mstr[i].str->number_of_clusters);
 			}
 			for( l=0; l<mstr[i].str->numunassigned; l++){
-				if (mstr[i].str->savedForNewClusters[l]==-1){ break; }
+				if (l==numberToAssign || mstr[i].str->savedForNewClusters[l]==-1){ break; }
 				/* Counted: the next free slot was found by scanning the whole array. */
 				sequencesToClusterLater[numSavedForLater]=mstr[i].str->savedForNewClusters[l];
 				numSavedForLater++;
