@@ -81,6 +81,8 @@ What each step does:
 | publish | Pushes the database to this repository's `tronko` DVC remote and commits `databases/<marker>/tronko.dvc` on a `publish/...` branch. With it goes `tronko_holdout.dvc`: the files a holdout rebuild needs besides the database (below). |
 | tag | On merge, the "Tag tronko releases" workflow tags the commit. The version is `v<X.Y>.<Z>`: `X.Y` is the tronko code version (`VERSION`) and `Z` the number registered for the rcrux code version it was built from in `RCRUX_NUMBERS` (`scripts/rcrux_number.py`), whatever the tronko major: tronko 2.0 on rcrux v5.2.0 is `v2.0.2` and tronko 3.0 on it is `v3.0.2`, for every marker. A new rcrux version gets the next number by a code change before its first tronko build. One code version on one rcrux release is one release: other settings need a new `VERSION`. |
 
+What each tronko `X.Y` changed in the databases it builds is in [`VERSION_HISTORY.md`](VERSION_HISTORY.md).
+
 The image is `linux/amd64` only, so every release comes from one platform. An arm64 host runs it under emulation, which is only practical for a small test, and only with `--set ASSIGNMENT_CHECK_READS_PER_QUERY=0`: the assignment check's scoring (polars) crashes under emulation.
 
 ### Holdout rebuilds from a release
