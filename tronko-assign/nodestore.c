@@ -2394,9 +2394,9 @@ static void ns_kernel_avx2_prune(const ns_tree_t *t, ns_slot_t *const *slots, in
 				const ns_slot_t *sl = slots[i];
 				gdead[i] = 0;
 				if (!rprune[sl->read] || t->G == NULL) continue;
-				const double thr = best[sl->read] - Cinterval;
-				if (!(thr > -INFINITY)) continue;
-				double gb;
+				/* this group's suffix bounds, filled before the threshold test: the tile loop
+				 * below reads them once the read's best turns finite inside this group, and a
+				 * previous group's bounds are not valid for this group's tiles */
 				if (use_g) {
 					const uint8_t *gr = t->G + (g0 / 256) * (size_t)t->L;
 					double *R = gbuf + goff[i];
@@ -2404,6 +2404,11 @@ static void ns_kernel_avx2_prune(const ns_tree_t *t, ns_slot_t *const *slots, in
 						ns_suffix_group(t, codes + sl->code_off[j], sl->ncode[j], gr, R);
 						R += sl->ncode[j] + 1;
 					}
+				}
+				const double thr = best[sl->read] - Cinterval;
+				if (!(thr > -INFINITY)) continue;
+				double gb;
+				if (use_g) {
 					gb = gbuf[goff[i]] + (sl->njob == 2 ? gbuf[goff[i] + sl->ncode[0] + 1] : 0.0);
 					if (sl->njob == 0) gb = 0;
 				} else gb = ns_group_bound(t, sl, codes, g0 / 256);
