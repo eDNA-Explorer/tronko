@@ -36,12 +36,20 @@ from taxonomy_classifier_harness.tronko.database import TronkoBuildConfig
 
 # production's tronko-assign settings (qc-tools-lib LCA_CUTOFF)
 LCA_CUTOFF = 10
+# tronko-assign's paths that are not a call: "unassigned" when no tree places the
+# read, the two domain strings when its placements span Eukaryota and Bacteria
+# (tronko-assign.c), and the values production reads as null (Dagster's
+# process_tronko_output.py). A read with one of these is left out of the
+# predictions, which the scorer counts as no call.
+NO_CALL = frozenset(
+    {"", "NA", "N/A", "unassigned", "unassigned Euk or Bac", "unassigned Eukaryote or Bacteria"}
+)
 # written by Dockerfile.release: the edna-explorer-data-pipelines commit installed
 DATA_PIPELINES_COMMIT_FILE = Path("/opt/data-pipelines-commit")
 
 
 def assign(reference: Path, marker: str, reads: check.MemberReads, threads: int, out: Path) -> dict:
-    """tronko-assign's call for every read, keyed by the read's truth id."""
+    """tronko-assign's call for every read it calls, keyed by the read's truth id."""
     command = [
         "tronko-assign", "-r", "-f", str(reference / "reference_tree.trkb"),
         "-a", str(reference / f"{marker}.fasta"), "-q",
@@ -62,7 +70,8 @@ def assign(reference: Path, marker: str, reads: check.MemberReads, threads: int,
             # the truth has its first word, which itself holds "_".
             while name not in ids and "_" in name:
                 name = name.rsplit("_", 1)[0]
-            predictions[name] = path
+            if path.strip() not in NO_CALL:
+                predictions[name] = path
     return predictions
 
 

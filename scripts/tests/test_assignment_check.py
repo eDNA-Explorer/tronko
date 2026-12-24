@@ -35,6 +35,30 @@ def test_assign_matches_tronko_assign_names_to_truth_ids(tmp_path, monkeypatch):
     assert command[command.index("--Cinterval") + 1] == "10"
 
 
+@pytest.mark.parametrize(
+    "path",
+    ["unassigned", "unassigned Euk or Bac", "unassigned Eukaryote or Bacteria", "NA", "N/A", ""],
+)
+def test_assign_leaves_out_reads_tronko_assign_did_not_call(tmp_path, monkeypatch, path):
+    """A domain-spanning or unplaced read is no call, as production reads it, not a
+    wrong one."""
+    reads = ac.check.MemberReads(tmp_path / "r1", tmp_path / "r2", tmp_path / "truth", 2, 0)
+    monkeypatch.setattr(ac.check, "load_read_truth", lambda _: [{"read_id": i} for i in TRUTH_IDS])
+
+    def fake(command, **_):
+        Path(command[command.index("-o") + 1]).write_text(
+            "Readname\tTaxonomic_Path\tScore\n"
+            f"{TRUTH_IDS[0]}\tE;P;C\t0\n"
+            f"{TRUTH_IDS[1]}\t{path}\t0\n"
+        )
+        return type("Done", (), {"returncode": 0, "stderr": ""})()
+
+    monkeypatch.setattr(ac.subprocess, "run", fake)
+    assert ac.assign(tmp_path / "ref", "M", reads, 4, tmp_path / "out.txt") == {
+        TRUTH_IDS[0]: "E;P;C"
+    }
+
+
 def test_run_scores_every_community_against_its_own_holdout_reference(tmp_path, monkeypatch):
     members = [
         ac.check.CommunityMember(f"unified_{i}", 42 + i, {"normal": ("a",), "species_holdout": ("b", "c")},
