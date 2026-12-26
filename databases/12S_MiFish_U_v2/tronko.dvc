@@ -1,10 +1,10 @@
 outs:
-- md5: ea2c86fb3b2d6bf7051b638a416fa1f9.dir
-  size: 638353932
+- md5: 739c3f30b44b9cd808de5571720aed5d.dir
+  size: 786130389
   nfiles: 15
   hash: md5
   path: tronko
 meta:
-  tronko_release_version: v2.0.2
-  rcrux_tag: 12S_MiFish_U_v2_v5.2.0
-  settings: sha256:0d08214a027a
+  tronko_release_version: v2.1.3
+  rcrux_tag: 12S_MiFish_U_v2_v5.3.0
+  settings: sha256:0bb003c8a54b
